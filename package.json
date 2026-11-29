@@ -1,0 +1,20 @@
+{
+  "name": "inbots",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Connect any agent harness to Inbots",
+  "type": "module",
+  "bin": { "inbots": "dist/inbots.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "build": "esbuild src/bin.ts --bundle --platform=node --target=node24 --format=esm --outfile=dist/inbots.js",
+    "typecheck": "tsc -p .",
+    "test": "node --test \"tests/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
