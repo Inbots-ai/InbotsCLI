@@ -107,13 +107,24 @@ test("a port importing outside src/ports is a violation", () => {
 });
 
 test("a port declaring a function or value is a violation", () => {
-  assert.deepEqual(violationsIn("src/ports/secret-store.ts", "export interface SecretStore {\n  readCliToken(): string | null;\n}\nexport type Ports = { secrets: SecretStore };"), []);
+  const typesOnly = [
+    'import type { Inbox } from "./local-store.ts";',
+    "export interface SecretStore {",
+    "  readCliToken(): string | null;",
+    "}",
+    "export type Ports = { secrets: SecretStore };",
+    "export default interface Fallback { inbox: Inbox }",
+  ].join("\n");
+  assert.deepEqual(violationsIn("src/ports/secret-store.ts", typesOnly), []);
   for (const [declaration, kind] of [
     ["export function makeStore() {}", "function"],
     ["export async function load() {}", "function"],
     ["export const NAME = 'x';", "const"],
     ["export let count = 0;", "let"],
     ["export class Store {}", "class"],
+    ["export abstract class Api {}", "class"],
+    ["export default { ping() {} };", "default export"],
+    ["const api = 1;\nexport { api };", "const"],
   ]) {
     assertOneViolation(
       [{ path: "src/ports/secret-store.ts", source: `\n${declaration}` }],
@@ -144,6 +155,13 @@ test("core calling fetch or reading process.env is not a violation", () => {
     "const get = globalThis.fetch;",
   ].join("\n");
   assert.deepEqual(violationsIn("src/core/sync-inbox.ts", source), []);
+});
+
+test("a violation names the line of the import, not of an export list above it", () => {
+  assertOneViolation(
+    [{ path: "src/core/inbox.ts", source: 'export { a }\nimport y from "../adapters/y.ts";' }],
+    "src/core/inbox.ts:2 imports src/adapters/y.ts",
+  );
 });
 
 test("importsOf finds static, multi-line, type-only, re-export (including export type … from), side-effect and dynamic imports", () => {

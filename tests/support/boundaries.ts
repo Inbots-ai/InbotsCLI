@@ -11,11 +11,14 @@ const USE_CASE_GROUPS = ["auth", "networking", "harness"];
 const BUILTINS_ALLOWED_IN_CORE = ["node:crypto"];
 
 // Import clauses hold only names, braces, commas, `*`, `as` and `type`, so the clause can span lines but
-// never a `(`, `=` or quote. That keeps `export function f() {}` from running on into a later `from "…"`.
-const STATIC_IMPORT = /\b(?:import|export)\b[\w\s{},*$]*?\bfrom\s*(["'])([^"'\n]+)\1/g;
+// never a `(`, `=` or quote, and never another `import`/`export`. That keeps `export function f() {}` and
+// `export { a }` from running on into a later `from "…"` and reporting the wrong line.
+const STATIC_IMPORT = /\b(?:import|export)\b(?:(?!\b(?:import|export)\b)[\w\s{},*$])*?\bfrom\s*(["'])([^"'\n]+)\1/g;
 const SIDE_EFFECT_IMPORT = /\bimport\s*(["'])([^"'\n]+)\1/g;
 const DYNAMIC_IMPORT = /\bimport\s*\(\s*(["'])([^"'\n]+)\1\s*\)/g;
-const RUNTIME_EXPORT = /\bexport\s+(?:default\s+)?(?:async\s+)?(function|const|let|var|class)\b/g;
+// Any runtime declaration, exported or not (`const a = 1; export { a }`), and any default export that
+// isn't a type. Runs on comment- and string-blanked source.
+const RUNTIME_DECLARATION = /\b(function|const|let|var|class|enum|namespace)\b|\bexport\s+default\s+(?!interface\b|type\b)/g;
 
 /** Every .ts file under `dir`, with `path` as `dir` plus the file's relative path, using `/`. */
 export function readSourceFiles(dir: string): SourceFile[] {
@@ -60,8 +63,9 @@ export function findBoundaryViolations(files: SourceFile[]): string[] {
     // Core may use fetch and process directly (Harmit), so only ports get a check beyond imports.
     if (inPorts) {
       const code = blankOut(file.source, { strings: true });
-      for (const match of code.matchAll(RUNTIME_EXPORT)) {
-        violations.push(`${file.path}:${lineAt(code, match.index)} declares a runtime ${match[1]} (rule 3: ports are types only)`);
+      for (const match of code.matchAll(RUNTIME_DECLARATION)) {
+        const what = match[1] ?? "default export";
+        violations.push(`${file.path}:${lineAt(code, match.index)} declares a runtime ${what} (rule 3: ports are types only)`);
       }
     }
   }
