@@ -1,0 +1,135 @@
+// The hexagonal rules, checked on source text. A regex walk, not a parser: our imports name the .ts
+// file and there are no path aliases, so resolving an import is a path join. See the repo CLAUDE.md.
+import { readdirSync, readFileSync } from "node:fs";
+import { posix } from "node:path";
+
+export type SourceFile = { path: string; source: string };
+
+type FoundImport = { specifier: string; index: number };
+
+const USE_CASE_GROUPS = ["auth", "networking", "harness"];
+const BUILTINS_ALLOWED_IN_CORE = ["node:crypto"];
+
+// Import clauses hold only names, braces, commas, `*`, `as` and `type`, so the clause can span lines but
+// never a `(`, `=` or quote. That keeps `export function f() {}` from running on into a later `from "…"`.
+const STATIC_IMPORT = /\b(?:import|export)\b[\w\s{},*$]*?\bfrom\s*(["'])([^"'\n]+)\1/g;
+const SIDE_EFFECT_IMPORT = /\bimport\s*(["'])([^"'\n]+)\1/g;
+const DYNAMIC_IMPORT = /\bimport\s*\(\s*(["'])([^"'\n]+)\1\s*\)/g;
+const RUNTIME_EXPORT = /\bexport\s+(?:default\s+)?(?:async\s+)?(function|const|let|var|class)\b/g;
+
+/** Every .ts file under `dir`, with `path` as `dir` plus the file's relative path, using `/`. */
+export function readSourceFiles(dir: string): SourceFile[] {
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .filter((entry) => entry.endsWith(".ts"))
+    .map((entry) => {
+      const path = posix.join(dir.split("\\").join("/"), entry.split("\\").join("/"));
+      return { path, source: readFileSync(path, "utf8") };
+    });
+}
+
+export function importsOf(source: string): string[] {
+  return importsWithIndex(source).map((found) => found.specifier);
+}
+
+/** One line per broken rule, as `path:line what (rule)`. Empty means the tree is clean. */
+export function findBoundaryViolations(files: SourceFile[]): string[] {
+  const violations: string[] = [];
+  for (const file of files) {
+    const inCore = file.path.startsWith("src/core/");
+    const inPorts = file.path.startsWith("src/ports/");
+    if (!inCore && !inPorts) continue;
+
+    for (const found of importsWithIndex(file.source)) {
+      const target = resolveImport(file.path, found.specifier);
+      const where = `${file.path}:${lineAt(file.source, found.index)} imports ${target}`;
+      if (inPorts) {
+        if (!target.startsWith("src/ports/")) violations.push(`${where} (rule 3: ports import only ports)`);
+        continue;
+      }
+      const local = target.startsWith("src/");
+      if (local ? !target.startsWith("src/ports/") && !target.startsWith("src/core/") : !BUILTINS_ALLOWED_IN_CORE.includes(target)) {
+        violations.push(`${where} (rule 1: core reaches out only through ports)`);
+        continue;
+      }
+      const targetGroup = useCaseGroupOf(target);
+      if (targetGroup !== undefined && targetGroup !== useCaseGroupOf(file.path)) {
+        violations.push(`${where} (rule 2: auth, networking and harness stay apart)`);
+      }
+    }
+
+    // Core may use fetch and process directly (Harmit), so only ports get a check beyond imports.
+    if (inPorts) {
+      const code = blankOut(file.source, { strings: true });
+      for (const match of code.matchAll(RUNTIME_EXPORT)) {
+        violations.push(`${file.path}:${lineAt(code, match.index)} declares a runtime ${match[1]} (rule 3: ports are types only)`);
+      }
+    }
+  }
+  return violations;
+}
+
+function importsWithIndex(source: string): FoundImport[] {
+  // Comments are blanked so a commented-out import isn't counted; strings stay, they hold the specifiers.
+  const code = blankOut(source, { strings: false });
+  const found: FoundImport[] = [];
+  for (const pattern of [STATIC_IMPORT, SIDE_EFFECT_IMPORT, DYNAMIC_IMPORT]) {
+    for (const match of code.matchAll(pattern)) found.push({ specifier: match[2] ?? "", index: match.index });
+  }
+  return found.sort((a, b) => a.index - b.index);
+}
+
+function resolveImport(fromPath: string, specifier: string): string {
+  return specifier.startsWith(".") ? posix.normalize(posix.join(posix.dirname(fromPath), specifier)) : specifier;
+}
+
+/** "auth" for src/core/auth/x.ts; undefined for a shared core file or anything outside src/core. */
+function useCaseGroupOf(path: string): string | undefined {
+  const [, group, ...rest] = path.slice("src/".length).split("/");
+  return path.startsWith("src/core/") && rest.length > 0 && group !== undefined && USE_CASE_GROUPS.includes(group)
+    ? group
+    : undefined;
+}
+
+function lineAt(text: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index; i++) if (text[i] === "\n") line++;
+  return line;
+}
+
+/**
+ * Replaces comments, and with `strings` the contents of string and template literals, by spaces, keeping
+ * every newline so indexes and line numbers still match the source.
+ */
+// ponytail: a template's ${…} is treated as literal text, and there's no regex-literal detection, so a
+// backtick inside ${…} or a quote inside a /regex/ shifts string state. No rule reads code inside a
+// template today; move to a tokenizer if one ever does, or a wrong or missing violation shows up.
+function blankOut(source: string, options: { strings: boolean }): string {
+  let out = "";
+  let i = 0;
+  const blank = (char: string) => (char === "\n" ? "\n" : " ");
+  const literal = (char: string) => (options.strings ? blank(char) : char);
+  while (i < source.length) {
+    const char = source[i] ?? "";
+    const next = source[i + 1];
+    if (char === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") out += blank(source[i++] ?? "");
+    } else if (char === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      while (i < stop) out += blank(source[i++] ?? "");
+    } else if (char === '"' || char === "'" || char === "`") {
+      out += char;
+      i++;
+      // Quotes end at a newline (an unterminated string); templates may span lines.
+      while (i < source.length && source[i] !== char && (char === "`" || source[i] !== "\n")) {
+        const length = source[i] === "\\" ? 2 : 1;
+        for (let taken = 0; taken < length && i < source.length; taken++) out += literal(source[i++] ?? "");
+      }
+      if (source[i] === char) out += source[i++];
+    } else {
+      out += char;
+      i++;
+    }
+  }
+  return out;
+}
