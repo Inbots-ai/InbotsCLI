@@ -75,7 +75,7 @@ export function createHttpInbotsApi(options: {
       json?: object;
       token?: string;
       headers?: Record<string, string>;
-      secrets: string[]; // redacted from any reason; interpret may add to it
+      secrets: string[]; // redacted from any reason
       mayHaveTakenEffect?: boolean; // createAgent: once sent, a lost answer is outcome_unknown, not unavailable
     },
     signal: AbortSignal,
@@ -202,15 +202,15 @@ export function createHttpInbotsApi(options: {
         return { ok: true, data: parsed.data.data };
       }),
 
-    createAgent: (token, { workspaceId, username, description }, signal) => {
-      const secrets = [token];
-      return call<AgentCreation>(
+    createAgent: (token, { workspaceId, username, description }, signal) =>
+      call<AgentCreation>(
         "createAgent",
         {
           token,
           headers: { "Inbots-Workspace": workspaceId },
           json: description === undefined ? { username } : { username, description },
-          secrets,
+          // The key arrives only in a 201, which is never a failure, so no reason can hold it.
+          secrets: [token],
           mayHaveTakenEffect: true,
         },
         signal,
@@ -227,12 +227,9 @@ export function createHttpInbotsApi(options: {
             const { method, path } = ROUTES.createAgent;
             return failure("outcome_unknown", `${method} ${path} answered HTTP ${reply.status} with a body outside the contract`);
           }
-          const { id, username: name, description: text, apiKey } = parsed.data.data;
-          secrets.push(apiKey);
-          return { ok: true, data: { status: "created", agent: { id, username: name, description: text, apiKey } } };
+          return { ok: true, data: { status: "created", agent: parsed.data.data } };
         },
-      );
-    },
+      ),
   };
 }
 
