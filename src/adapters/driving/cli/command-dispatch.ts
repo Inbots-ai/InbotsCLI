@@ -78,7 +78,7 @@ export function helpText(commandTable: Record<string, Command | CommandGroup>): 
     `Commands:\n` +
     summaryLines(commandTable) +
     `\n` +
-    `Run inbots --version to print the version.\n` +
+    `Run 'inbots --version' to print the version.\n` +
     `Run 'inbots <command> --help' for more.\n`
   );
 }

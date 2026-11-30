@@ -177,7 +177,8 @@ test("auth login --help and auth logout --help print the usage without building 
   const LOGIN_HELP =
     "Sign this machine in to Inbots\n\nUsage: inbots auth login [options]\n\nOptions:\n" +
     "  --no-browser   Show the link and code, don't open a browser\n  -h, --help     Show this help\n\nExample:\n  inbots auth login\n";
-  const LOGOUT_HELP = "Revoke this machine's sign-in and remove it\n\nUsage: inbots auth logout\n\nOptions:\n  -h, --help   Show this help\n";
+  const LOGOUT_HELP =
+    "Revoke this machine's sign-in and remove it\n\nUsage: inbots auth logout [options]\n\nOptions:\n  -h, --help   Show this help\n\nExample:\n  inbots auth logout\n";
   for (const [argv, help] of [
     [["auth", "login", "--help"], LOGIN_HELP],
     [["auth", "login", "-h"], LOGIN_HELP],

@@ -167,7 +167,7 @@ test("top-level help lists every command and group with its summary, sorted by n
       "  auth     Sign in and out\n" +
       "  doctor   Check this machine\n" +
       "\n" +
-      "Run inbots --version to print the version.\n" +
+      "Run 'inbots --version' to print the version.\n" +
       "Run 'inbots <command> --help' for more.\n",
   );
   assert.match(helpText({}), /Commands:\n {2}\(none yet\)\n/);
