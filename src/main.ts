@@ -10,6 +10,7 @@ import { createKeychainSecretStore } from "./adapters/driven/secret-store/keycha
 import { createSecretStorePicker } from "./adapters/driven/secret-store/secret-store-picker.ts";
 import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-log.ts";
 import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
+import { createAgentCreateCommand } from "./adapters/driving/cli/commands/agent/create-command.ts";
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/logout-command.ts";
 import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/list-command.ts";
@@ -47,6 +48,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
     workspace: {
       summary: "See the workspaces you belong to",
       subcommands: { list: createWorkspaceListCommand({ ports }) },
+    },
+    agent: {
+      summary: "Create agents for your workspaces",
+      subcommands: { create: createAgentCreateCommand({ ports }) },
     },
   };
   return dispatch(commands, argv, io, controller.signal, debug);

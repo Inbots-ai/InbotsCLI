@@ -15,13 +15,17 @@ src/
   node-version-check.ts      the minimum Node and the check; imports nothing
   main.ts                    wiring only: Ctrl-C, builds the adapters lazily, the command table
   core/                      business logic
-    auth/                    login.ts, logout.ts, stored-cli-sign-in.ts; later agent setup
+    core-ports.ts            CorePorts, and ReadOnlyCorePorts for use cases that store nothing
+    stored-cli-sign-in.ts    the stored sign-in's format and readCliSignIn; shared by every group
+    auth/                    login.ts, logout.ts
+    workspace/               list-workspaces.ts
+    agent/                   create-agent.ts
     networking/              webhooks, listening (later)
     harness/                 check-updates, session guard, update text (later)
   ports/                     interfaces and types only: inbots-api.ts, secret-store.ts, debug-log.ts
   adapters/
     driving/                 code that calls the core
-      cli/                   command-dispatch.ts, open-in-browser.ts
+      cli/                   command-dispatch.ts, failure-output.ts, open-in-browser.ts
         commands/<group>/    one file per command, e.g. commands/auth/login-command.ts
     driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts
       secret-store/          a port with several implementations gets a folder
@@ -32,17 +36,25 @@ tests/
   adapters/                  adapters against a temp folder or fake-inbots-server; mirrors src/adapters
 ```
 
-Folders appear when their first file does. `tests/unit/import-boundary-rules.test.ts` enforces three
+Folders appear when their first file does. `tests/unit/import-boundary-rules.test.ts` enforces five
 rules, named in every violation:
 
 - **core-imports.** A file in `src/core/` imports only `src/ports/`, other `src/core/` files and
   `node:crypto`. Not adapters, not `main.ts`, no other `node:` module, no package.
-- **groups-apart.** `core/auth`, `core/networking` and `core/harness` never import each other, and
-  shared core files never import any of them.
+- **groups-apart.** The use-case groups `core/auth`, `core/workspace`, `core/agent`, `core/networking`
+  and `core/harness` never import each other, and shared core files never import any of them.
 - **ports-types-only.** A file in `src/ports/` imports only other ports and declares no runtime value
   (function, const/let/var, class, enum, namespace or a non-type default export), exported or not.
+- **driving-not-driven.** A file in `src/adapters/driving/` never imports `src/adapters/driven/`, not even
+  `import type`. Commands reach the server and the keychain only through the ports `main.ts` hands them.
+- **driven-not-inward.** A file in `src/adapters/driven/` imports only ports, other driven files, `node:`
+  modules and packages. Never core, a driving adapter or `main.ts`.
 
-Adapters may import each other and the core, and `main.ts` may import anything.
+`main.ts` may import anything.
+
+One more rule is checked by the compiler, not the test: a use case that must store nothing
+(`core/workspace`, `core/agent`) takes `ReadOnlyCorePorts`, whose `secrets` has only `read`. A write
+there fails `npm run typecheck`, and `tests/unit/read-only-secrets.test.ts` keeps it that way.
 
 ## When something gets its own file
 
