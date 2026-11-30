@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { parseArgs } from "node:util";
 import pkg from "../../package.json" with { type: "json" };
 import { NO_DEBUG } from "../../src/adapters/driven/stderr-debug-log.ts";
-import { dispatch, groupHelpText, helpText } from "../../src/adapters/driving/cli/command-dispatch.ts";
+import { commandHelpText, dispatch, groupHelpText, helpText } from "../../src/adapters/driving/cli/command-dispatch.ts";
 import type { Command, CommandGroup, Io } from "../../src/adapters/driving/cli/command-dispatch.ts";
 import { fakeDebugLog } from "../support/fake-debug-log.ts";
 
@@ -167,7 +167,8 @@ test("top-level help lists every command and group with its summary, sorted by n
       "  auth     Sign in and out\n" +
       "  doctor   Check this machine\n" +
       "\n" +
-      "Run inbots --version to print the version.\n",
+      "Run inbots --version to print the version.\n" +
+      "Run 'inbots <command> --help' for more.\n",
   );
   assert.match(helpText({}), /Commands:\n {2}\(none yet\)\n/);
 });
@@ -180,7 +181,9 @@ test("group help lists each subcommand with its summary, sorted by name", () => 
       "\n" +
       "Commands:\n" +
       "  login    Sign in\n" +
-      "  logout   Sign out\n",
+      "  logout   Sign out\n" +
+      "\n" +
+      "Run 'inbots auth <command> --help' for more.\n",
   );
 });
 
@@ -211,7 +214,7 @@ test("an aborted command prints Cancelled. and exits 130", async () => {
 test("a parseArgs error exits 2 with the message and the usage line", async () => {
   const command: Command = {
     summary: "Sign in",
-    usage: "Usage: inbots auth login [--no-browser]",
+    usage: "Usage: inbots auth login [options]",
     run: async (args) => {
       parseArgs({ args, options: { browser: { type: "boolean" } }, allowNegative: true, strict: true });
       return 0;
@@ -220,7 +223,7 @@ test("a parseArgs error exits 2 with the message and the usage line", async () =
   const io = captureIo();
   assert.equal(await run({ auth: { summary: "a", subcommands: { login: command } } }, ["auth", "login", "--nope"], io), 2);
   assert.match(io.stderr, /^Unknown option '--nope'/);
-  assert.ok(io.stderr.endsWith("\n\nUsage: inbots auth login [--no-browser]\n"));
+  assert.ok(io.stderr.endsWith("\n\nUsage: inbots auth login [options]\n"));
 });
 
 test("with NO_DEBUG no debug line is written; with a debug log, command.start and command.end carry the command and exit code", async () => {
@@ -240,4 +243,39 @@ test("with NO_DEBUG no debug line is written; with a debug log, command.start an
   );
   assert.equal(typeof recorded.events[1]?.fields.ms, "number");
   recorded.assertNoSecrets(["--workspace"]);
+});
+
+test("--help or -h after a command prints its summary and usage to stdout, exits 0, and never runs it", async () => {
+  const login = Object.assign(recordingCommand("Sign in", 4), {
+    usage: "Usage: inbots auth login [options]",
+    options: [{ flags: "--no-browser", description: "Don't open a browser" }],
+    example: "inbots auth login",
+  });
+  const logout = Object.assign(recordingCommand("Sign out", 0), { usage: "Usage: inbots auth logout" });
+  const table = { auth: { summary: "Sign in and out", subcommands: { login, logout } }, doctor: recordingCommand("Check this machine", 3) };
+  for (const argv of [["auth", "login", "--help"], ["auth", "login", "-h"], ["auth", "login", "--no-browser", "--help"]]) {
+    const io = captureIo();
+    assert.equal(await run(table, argv, io), 0, argv.join(" "));
+    assert.equal(
+      io.stdout,
+      "Sign in\n\nUsage: inbots auth login [options]\n\nOptions:\n  --no-browser   Don't open a browser\n  -h, --help     Show this help\n\nExample:\n  inbots auth login\n",
+    );
+    assert.equal(io.stderr, "");
+  }
+  const io = captureIo();
+  assert.equal(await run(table, ["auth", "logout", "-h"], io), 0);
+  assert.equal(io.stdout, "Sign out\n\nUsage: inbots auth logout\n\nOptions:\n  -h, --help   Show this help\n");
+  assert.equal(await run(table, ["doctor", "--help"]), 0);
+  assert.deepEqual([login.calls, logout.calls, table.doctor.calls], [[], [], []]);
+});
+
+test("a positional help, or --help after --, is passed to the command as an argument", async () => {
+  const { table, login } = fakeCommandTable();
+  assert.equal(await run(table, ["auth", "login", "help"]), 4);
+  assert.equal(await run(table, ["auth", "login", "--", "--help"]), 4);
+  assert.deepEqual(login.calls, [["help"], ["--", "--help"]]);
+});
+
+test("command help with no usage, options or example is the summary and -h, --help", () => {
+  assert.equal(commandHelpText(recordingCommand("Check this machine", 0)), "Check this machine\n\nOptions:\n  -h, --help   Show this help\n");
 });

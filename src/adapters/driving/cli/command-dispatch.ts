@@ -7,7 +7,9 @@ export type Io = { writeOut(text: string): void; writeErr(text: string): void };
 
 export type Command = {
   summary: string;
-  usage?: string; // printed after a bad argument, e.g. "Usage: inbots auth login [--no-browser]"
+  usage?: string; // in --help, and after a bad argument, e.g. "Usage: inbots auth login [options]"
+  options?: { flags: string; description: string }[]; // --help adds "-h, --help" itself
+  example?: string;
   run(args: string[], io: Io, signal: AbortSignal): Promise<number>;
 };
 
@@ -15,6 +17,8 @@ export type Command = {
 export type CommandGroup = { summary: string; subcommands: Record<string, Command> };
 
 const HELP_ARGS = ["help", "--help", "-h"];
+// On a command only the flags ask for help: a positional "help" is an argument.
+const COMMAND_HELP_FLAGS = ["--help", "-h"];
 
 export async function dispatch(
   commandTable: Record<string, Command | CommandGroup>,
@@ -53,6 +57,12 @@ export async function dispatch(
   return runLogged(`${name} ${subName}`, subcommand, subArgs);
 
   async function runLogged(commandName: string, command: Command, args: string[]): Promise<number> {
+    // Checked here, before the command runs, so help never builds its ports or
+    // touches the keychain, and no command has to know about --help.
+    if (asksForHelp(args)) {
+      io.writeOut(commandHelpText(command));
+      return 0;
+    }
     debug("command.start", { command: commandName });
     const startedAt = performance.now();
     const exitCode = await runCommand(command, args, io, signal);
@@ -68,12 +78,35 @@ export function helpText(commandTable: Record<string, Command | CommandGroup>): 
     `Commands:\n` +
     summaryLines(commandTable) +
     `\n` +
-    `Run inbots --version to print the version.\n`
+    `Run inbots --version to print the version.\n` +
+    `Run 'inbots <command> --help' for more.\n`
   );
 }
 
 export function groupHelpText(name: string, group: CommandGroup): string {
-  return `Usage: inbots ${name} <command> [options]\n\nCommands:\n${summaryLines(group.subcommands)}`;
+  return (
+    `Usage: inbots ${name} <command> [options]\n\nCommands:\n${summaryLines(group.subcommands)}` +
+    `\nRun 'inbots ${name} <command> --help' for more.\n`
+  );
+}
+
+// The gh/npm/clig.dev layout: summary, Usage, Options, Example.
+export function commandHelpText(command: Command): string {
+  const options = [...(command.options ?? []), { flags: "-h, --help", description: "Show this help" }];
+  const width = Math.max(...options.map(({ flags }) => flags.length));
+  return [
+    `${command.summary}\n`,
+    ...(command.usage === undefined ? [] : [`\n${command.usage}\n`]),
+    `\nOptions:\n`,
+    ...options.map(({ flags, description }) => `  ${flags.padEnd(width)}   ${description}\n`),
+    ...(command.example === undefined ? [] : [`\nExample:\n  ${command.example}\n`]),
+  ].join("");
+}
+
+// Anything after "--" is an operand, so `inbots x -- --help` still runs x.
+function asksForHelp(args: string[]): boolean {
+  const end = args.indexOf("--");
+  return (end === -1 ? args : args.slice(0, end)).some((arg) => COMMAND_HELP_FLAGS.includes(arg));
 }
 
 // A plain `table[name]` also finds what every object inherits (`constructor`,

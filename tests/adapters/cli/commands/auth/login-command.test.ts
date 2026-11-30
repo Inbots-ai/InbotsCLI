@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
+import { dispatch, runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
 import { createAuthLoginCommand } from "../../../../../src/adapters/driving/cli/commands/auth/login-command.ts";
 import { loginOutcomeText } from "../../../../../src/adapters/driving/cli/commands/auth/auth-command-messages.ts";
 import type { LoginOutcome } from "../../../../../src/core/auth/login.ts";
 import type { ApiFailure } from "../../../../../src/ports/inbots-api.ts";
+import { createAuthLogoutCommand } from "../../../../../src/adapters/driving/cli/commands/auth/logout-command.ts";
+import { NO_DEBUG } from "../../../../../src/adapters/driven/stderr-debug-log.ts";
 import { fakeDebugLog } from "../../../../support/fake-debug-log.ts";
 import { fakeInbotsApi, type InbotsApiScript } from "../../../../support/fake-inbots-api.ts";
 import { fakeSecretStore } from "../../../../support/fake-secret-store.ts";
@@ -147,7 +149,7 @@ test("an unknown flag or a positional argument exits 2 with the usage line", asy
   for (const args of [["--verbose"], ["now"]]) {
     const { run, err, out } = setUp(approved);
     assert.equal(await run(args), 2, args.join(" "));
-    assert.ok(err.join("").endsWith("\nUsage: inbots auth login [--no-browser]\n"), err.join(""));
+    assert.ok(err.join("").endsWith("\nUsage: inbots auth login [options]\n"), err.join(""));
     assert.deepEqual(out, []);
   }
 });
@@ -162,4 +164,29 @@ test("the token never appears in any output", async () => {
   const printed = [...out, ...err].join("");
   for (const secret of [TOKEN, OLD_TOKEN, DEVICE.deviceCode]) assert.ok(!printed.includes(secret), "a secret was printed");
   debug.assertNoSecrets([TOKEN, OLD_TOKEN, DEVICE.deviceCode, DEVICE.userCode]);
+});
+
+test("auth login --help and auth logout --help print the usage without building the ports", async () => {
+  let portsBuilt = 0;
+  const ports = () => {
+    portsBuilt++;
+    throw new Error("help built the ports");
+  };
+  const login = createAuthLoginCommand({ ports, hostname: () => "laptop", sleep: async () => {}, canOpenBrowser: false, openInBrowser: () => false });
+  const table = { auth: { summary: "Sign in or out", subcommands: { login, logout: createAuthLogoutCommand({ ports }) } } };
+  const LOGIN_HELP =
+    "Sign this machine in to Inbots\n\nUsage: inbots auth login [options]\n\nOptions:\n" +
+    "  --no-browser   Show the link and code, don't open a browser\n  -h, --help     Show this help\n\nExample:\n  inbots auth login\n";
+  const LOGOUT_HELP = "Revoke this machine's sign-in and remove it\n\nUsage: inbots auth logout\n\nOptions:\n  -h, --help   Show this help\n";
+  for (const [argv, help] of [
+    [["auth", "login", "--help"], LOGIN_HELP],
+    [["auth", "login", "-h"], LOGIN_HELP],
+    [["auth", "logout", "--help"], LOGOUT_HELP],
+  ] as const) {
+    let out = "";
+    const io = { writeOut: (text: string) => void (out += text), writeErr: () => {} };
+    assert.equal(await dispatch(table, [...argv], io, new AbortController().signal, NO_DEBUG), 0, argv.join(" "));
+    assert.equal(out, help);
+  }
+  assert.equal(portsBuilt, 0);
 });
