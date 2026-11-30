@@ -82,7 +82,7 @@ const LOGIN_TEXTS: [string, LoginOutcome, string][] = [
   [
     "any step: malformed",
     { status: "failed", failure: { step: "poll_device_login", apiFailure: failure("malformed", "odd body") } },
-    "Inbots sent an answer this CLI doesn't understand (odd body). The CLI may be out of date.\n\nTo update it, run:\n  npm install -g inbots\n",
+    "Inbots sent an answer this CLI doesn't understand (odd body). The CLI may be out of date. Update it, then try again.\n",
   ],
   [
     "poll: ended expired",

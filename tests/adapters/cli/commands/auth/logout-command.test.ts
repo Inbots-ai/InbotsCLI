@@ -60,7 +60,7 @@ const LOGOUT_TEXTS: [string, LogoutOutcome, string][] = [
   [
     "revoke: malformed",
     { status: "failed", failure: { step: "revoke_cli_token", apiFailure: { type: "malformed", reason: "odd body" } } },
-    "Inbots sent an answer this CLI doesn't understand (odd body). The CLI may be out of date.\n\nTo update it, run:\n  npm install -g inbots\n",
+    "Inbots sent an answer this CLI doesn't understand (odd body). The CLI may be out of date. Update it, then try again.\n",
   ],
   [
     "remove_sign_in, revoked",

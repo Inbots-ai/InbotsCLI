@@ -26,7 +26,8 @@ export function createFileSecretStore(options: {
   return {
     async read(name) {
       const secrets = await readSecrets();
-      const secret = secrets[name];
+      // hasOwn: a name like "constructor" must not find Object.prototype's.
+      const secret = Object.hasOwn(secrets, name) ? secrets[name] : undefined;
       debug("file.read", { path, result: secret === undefined ? "none" : "ok" });
       return secret === undefined ? undefined : { secret, location };
     },
@@ -39,7 +40,10 @@ export function createFileSecretStore(options: {
     },
     async remove(name) {
       const secrets = await readSecrets();
-      if (!Object.hasOwn(secrets, name)) return;
+      if (!Object.hasOwn(secrets, name)) {
+        debug("file.remove", { path, result: "none" });
+        return;
+      }
       delete secrets[name];
       await writeSecrets(secrets);
       debug("file.remove", { path, result: "ok" });

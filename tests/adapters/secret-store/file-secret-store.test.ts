@@ -29,11 +29,18 @@ test("the file is 0600 and its folder 0700 after a write, which returns the file
 });
 
 test("a missing file or name reads as undefined", async (t) => {
-  const { store } = await fileStore(t);
+  const { store, debug } = await fileStore(t);
   assert.equal(await store.read("cli-sign-in", signal), undefined);
   await store.write("other", "x", signal);
   assert.equal(await store.read("cli-sign-in", signal), undefined);
   await store.remove("cli-sign-in", signal); // nothing stored is fine
+  assert.equal(debug.events.at(-1)?.fields.result, "none");
+});
+
+test("a name like constructor or toString reads as undefined, never an inherited value", async (t) => {
+  const { store } = await fileStore(t);
+  await store.write("cli-sign-in", "a", signal);
+  for (const name of ["constructor", "toString", "__proto__"]) assert.equal(await store.read(name, signal), undefined, name);
 });
 
 test("a write keeps the other names, and remove deletes only its own", async (t) => {

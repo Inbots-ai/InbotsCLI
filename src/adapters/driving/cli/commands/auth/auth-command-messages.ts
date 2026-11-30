@@ -122,11 +122,8 @@ function rejectedOrMalformedText(apiFailure: ApiFailure): string {
 }
 
 function malformedText(apiFailure: ApiFailure): string {
-  return failureText(
-    `Inbots sent an answer this CLI doesn't understand (${apiFailure.reason}). The CLI may be out of date.`,
-    "To update it, run:",
-    "npm install -g inbots",
-  );
+  // No install command until the package is published: `inbots` is unclaimed on npm (Plan v26).
+  return line(`Inbots sent an answer this CLI doesn't understand (${apiFailure.reason}). The CLI may be out of date. Update it, then try again.`);
 }
 
 function failureText(headline: string, recovery: string, command: string): string {

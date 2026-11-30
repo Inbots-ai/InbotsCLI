@@ -122,13 +122,20 @@ export function createKeychainSecretStore(options: {
 // the process if it keeps Node alive.
 function raceTimeoutAndSignal<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(TIMED_OUT), KEYCHAIN_TIMEOUT_MS);
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    work.then(resolve, reject).finally(() => {
+    const cleanUp = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
-    });
+    };
+    const timer = setTimeout(() => {
+      cleanUp();
+      reject(TIMED_OUT);
+    }, KEYCHAIN_TIMEOUT_MS);
+    const onAbort = () => {
+      cleanUp();
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(cleanUp);
   });
 }
 

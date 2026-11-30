@@ -55,7 +55,7 @@ function buildAuthPorts(io: Io, debug: DebugLog): AuthPorts {
   return {
     api: createHttpInbotsApi({
       baseUrl: process.env.INBOTS_API_URL || PRODUCTION_API_URL,
-      userAgent: `inbots-cli/${pkg.version} node/${process.versions.node} ${platform}`,
+      userAgent: `inbots-cli/${pkg.version} (${platform}; node ${process.versions.node})`,
       debug,
     }),
     secrets: createSecretStorePicker(
@@ -69,3 +69,4 @@ function buildAuthPorts(io: Io, debug: DebugLog): AuthPorts {
     debug,
   };
 }
+

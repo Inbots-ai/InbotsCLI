@@ -107,6 +107,29 @@ test("an abort during a pending call rejects with AbortError at once", async () 
   await assert.rejects(pending, { name: "AbortError" });
 });
 
+test("a call that loses the race leaves no timer or abort listener behind", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  let listeners = 0;
+  const add = controller.signal.addEventListener.bind(controller.signal);
+  const remove = controller.signal.removeEventListener.bind(controller.signal);
+  controller.signal.addEventListener = ((...args: Parameters<typeof add>) => (listeners++, add(...args))) as typeof add;
+  controller.signal.removeEventListener = ((...args: Parameters<typeof remove>) => (listeners--, remove(...args))) as typeof remove;
+  const { store } = keychainStore("darwin", fakeKeyring({ hang: true }).module);
+
+  const timedOut = store.read("cli-sign-in", controller.signal);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(60_000);
+  await assert.rejects(timedOut);
+  assert.equal(listeners, 0, "the timeout removed the abort listener");
+
+  const aborted = store.read("cli-sign-in", controller.signal);
+  await new Promise(setImmediate);
+  controller.abort();
+  await assert.rejects(aborted, { name: "AbortError" });
+  assert.equal(listeners, 0, "the abort cleared the timer and listener (one cleanUp clears both)");
+});
+
 test("a null password reads as undefined, and removing an absent entry is fine", async () => {
   const { store } = keychainStore("darwin", fakeKeyring().module);
   assert.equal(await store.read("cli-sign-in", signal), undefined);
