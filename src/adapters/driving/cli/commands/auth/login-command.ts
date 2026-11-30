@@ -1,14 +1,15 @@
 // inbots auth login: runs core login and prints what happened. Text lives in
 // auth-command-messages.ts; this file only parses, calls and maps to an exit code.
 import { parseArgs } from "node:util";
-import { login, type AuthPorts, type LoginOptions } from "../../../../../core/auth/login.ts";
+import { login, type LoginOptions } from "../../../../../core/auth/login.ts";
+import type { CorePorts } from "../../../../../core/core-ports.ts";
 import type { Command } from "../../command-dispatch.ts";
 import { codeReadyText, loginOutcomeText, STILL_TRYING_TEXT } from "./auth-command-messages.ts";
 
 const USAGE = "Usage: inbots auth login [options]";
 
 export function createAuthLoginCommand(deps: {
-  ports: () => AuthPorts;
+  ports: () => CorePorts;
   hostname: () => string;
   sleep: LoginOptions["sleep"];
   canOpenBrowser: boolean;

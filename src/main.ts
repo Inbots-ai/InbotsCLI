@@ -13,7 +13,7 @@ import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/d
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/logout-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
-import type { AuthPorts } from "./core/auth/login.ts";
+import type { CorePorts } from "./core/core-ports.ts";
 import type { DebugLog } from "./ports/debug-log.ts";
 
 const PRODUCTION_API_URL = "https://www.inbots.co";
@@ -26,8 +26,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
 
   const debug = process.env.INBOTS_DEBUG === "1" ? createStderrDebugLog(io.writeErr, () => new Date()) : NO_DEBUG;
   // Built on first use, so help and --version never load the keychain.
-  let authPorts: AuthPorts | undefined;
-  const ports = () => (authPorts ??= buildAuthPorts(io, debug));
+  let corePorts: CorePorts | undefined;
+  const ports = () => (corePorts ??= buildCorePorts(io, debug));
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -47,7 +47,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   return dispatch(commands, argv, io, controller.signal, debug);
 }
 
-function buildAuthPorts(io: Io, debug: DebugLog): AuthPorts {
+function buildCorePorts(io: Io, debug: DebugLog): CorePorts {
   const platform = process.platform;
   const warn = io.writeErr;
   const keychain = createKeychainSecretStore({ platform, debug });

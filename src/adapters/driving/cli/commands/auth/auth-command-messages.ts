@@ -5,6 +5,7 @@ import type { ApiFailure } from "../../../../../ports/inbots-api.ts";
 import type { SecretLocation } from "../../../../../ports/secret-store.ts";
 import type { LoginOutcome } from "../../../../../core/auth/login.ts";
 import type { LogoutOutcome } from "../../../../../core/auth/logout.ts";
+import { malformedHeadline } from "../../failure-output.ts";
 
 export const STILL_TRYING_TEXT = "Can't reach Inbots, still trying…\n";
 
@@ -122,8 +123,7 @@ function rejectedOrMalformedText(apiFailure: ApiFailure): string {
 }
 
 function malformedText(apiFailure: ApiFailure): string {
-  // No install command until the package is published: `inbots` is unclaimed on npm (Plan v26).
-  return line(`Inbots sent an answer this CLI doesn't understand (${apiFailure.reason}). The CLI may be out of date. Update it, then try again.`);
+  return line(malformedHeadline(apiFailure.reason));
 }
 
 function failureText(headline: string, recovery: string, command: string): string {

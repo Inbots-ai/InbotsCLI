@@ -4,9 +4,8 @@
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { ApiFailure, CliSignIn, DeviceLogin, InbotsApi } from "../../ports/inbots-api.ts";
 import type { SecretLocation, SecretStore } from "../../ports/secret-store.ts";
-import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn, encodeCliSignIn } from "./stored-cli-sign-in.ts";
-
-export type AuthPorts = { api: InbotsApi; secrets: SecretStore; debug: DebugLog };
+import type { CorePorts } from "../core-ports.ts";
+import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn, encodeCliSignIn } from "../stored-cli-sign-in.ts";
 
 export type LoginOptions = {
   hostname: string;
@@ -33,7 +32,7 @@ const MAX_WAIT_MS = 60_000;
 const UNAVAILABLE_POLLS_BEFORE_STILL_TRYING = 3;
 const MACHINE_NAME_MAX_LENGTH = 64; // contract rev 2 takes 1–64 characters
 
-export async function login(ports: AuthPorts, options: LoginOptions, signal: AbortSignal): Promise<LoginOutcome> {
+export async function login(ports: CorePorts, options: LoginOptions, signal: AbortSignal): Promise<LoginOutcome> {
   const { api, secrets, debug } = ports;
 
   let replacing: CliSignIn | undefined;
