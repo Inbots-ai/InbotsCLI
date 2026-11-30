@@ -320,3 +320,17 @@ test("machineNameFrom trims, cuts to 64 characters, and gives unknown for an emp
   assert.equal(machineNameFrom(""), "unknown");
   assert.equal(machineNameFrom("   "), "unknown");
 });
+
+test("Ctrl-C during the secret-store read rejects with AbortError, before any API call", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { api, run } = setUp({}, { controller });
+  await assert.rejects(run(), { name: "AbortError" });
+  assert.deepEqual(api.calls, []);
+});
+
+test("an approved token equal to the stored one is kept, not revoked", async () => {
+  const { api, run } = setUp({ pollDeviceLogin: [approved] }, { stored: encodeCliSignIn(NEW_SIGN_IN) });
+  assert.deepEqual(await run(), { status: "signed_in", email: NEW_SIGN_IN.user.email, storedIn: { type: "keychain" } });
+  assert.deepEqual(revokedTokens(api), []);
+});

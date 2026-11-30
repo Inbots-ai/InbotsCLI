@@ -1,0 +1,187 @@
+// The Inbots server over HTTPS. Every wire detail stops here: routes, snake_case, HTTP codes and the zod
+// checks against contract rev 2 (task-testing/tester-b/cli-auth/contract.md). Core sees only port types.
+import * as z from "zod/mini";
+import type { DebugLog } from "../../ports/debug-log.ts";
+import type { ApiFailure, ApiResult, CliTokenRevocation, DeviceLogin, DeviceLoginPoll, InbotsApi } from "../../ports/inbots-api.ts";
+
+type Route = { method: "POST" | "DELETE"; path: `/api/${string}` };
+
+const ROUTES = {
+  startDeviceLogin: { method: "POST", path: "/api/cli/device" },
+  pollDeviceLogin: { method: "POST", path: "/api/cli/device/token" },
+  revokeCliToken: { method: "DELETE", path: "/api/cli/token" },
+} as const satisfies Record<keyof InbotsApi, Route>; // tsc fails if a port method has no route
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+const success = <T extends z.core.SomeType>(data: T) => z.object({ success: z.literal(true), data });
+const ERROR_BODY = z.object({ success: z.literal(false), error: z.string() });
+const DEVICE_LOGIN_BODY = success(
+  z.object({
+    device_code: z.string(),
+    user_code: z.string(),
+    verification_uri: z.string(),
+    interval: z.number().check(z.positive()),
+    expires_in: z.number().check(z.positive()),
+  }),
+);
+// An unknown status, such as the dropped slow_down, fails the parse and becomes malformed.
+const POLL_BODY = success(
+  z.discriminatedUnion("status", [
+    z.object({ status: z.literal("pending") }),
+    z.object({ status: z.literal("expired") }),
+    z.object({
+      status: z.literal("approved"),
+      token: z.string(),
+      user: z.object({ id: z.string(), username: z.string(), email: z.string() }),
+    }),
+  ]),
+);
+const REVOKE_BODY = success(z.object({ revoked: z.literal(true) }));
+
+type Reply = { status: number; body: unknown };
+
+export function createHttpInbotsApi(options: {
+  baseUrl: string;
+  userAgent: string;
+  debug: DebugLog;
+  requestTimeoutMs?: number;
+}): InbotsApi {
+  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+
+  async function call<T>(
+    name: keyof InbotsApi,
+    request: { json?: object; token?: string },
+    signal: AbortSignal,
+    interpret: (reply: Reply) => ApiResult<T>,
+  ): Promise<ApiResult<T>> {
+    const route = ROUTES[name];
+    const url = new URL(route.path, options.baseUrl);
+    const startedAt = performance.now();
+    let status: number | undefined;
+    let result: ApiResult<T>;
+    try {
+      const response = await fetch(url, {
+        method: route.method,
+        headers: {
+          "User-Agent": options.userAgent,
+          ...(request.json === undefined ? {} : { "Content-Type": "application/json" }),
+          ...(request.token === undefined ? {} : { Authorization: `Bearer ${request.token}` }),
+        },
+        body: request.json === undefined ? undefined : JSON.stringify(request.json),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      });
+      status = response.status;
+      const reply = { status, body: parseJson(await response.text()) };
+      result = status >= 500 ? unavailable(`${route.method} ${route.path} answered HTTP ${status}${errorSuffix(reply)}`) : interpret(reply);
+    } catch (error) {
+      signal.throwIfAborted(); // Ctrl-C is the caller's to handle, not a failure
+      result = unavailable(
+        error instanceof Error && error.name === "TimeoutError"
+          ? `${url.host} didn't answer within ${timeoutMs / 1000} s`
+          : `couldn't reach ${url.host}${networkCode(error)}`,
+      );
+    }
+    // The server never echoes the token, but a reason is shown to the user, so make sure.
+    if (!result.ok && request.token !== undefined) {
+      result = { ok: false, failure: { ...result.failure, reason: result.failure.reason.replaceAll(request.token, "<token>") } };
+    }
+    options.debug("http.response", {
+      method: route.method,
+      path: route.path,
+      ...(status === undefined ? {} : { status }),
+      ms: Math.round(performance.now() - startedAt),
+      result: result.ok ? "ok" : result.failure.type,
+      ...(result.ok ? {} : { reason: result.failure.reason }),
+    });
+    return result;
+  }
+
+  function malformed(name: keyof InbotsApi, reply: Reply): ApiResult<never> {
+    const { method, path } = ROUTES[name];
+    return failure("malformed", `${method} ${path} answered HTTP ${reply.status} with a body outside the contract`);
+  }
+
+  /** A 4xx no method maps to a domain status: rejected, with the server's error. */
+  function rejectedOrMalformed(name: keyof InbotsApi, reply: Reply): ApiResult<never> {
+    const error = ERROR_BODY.safeParse(reply.body);
+    if (reply.status < 400 || !error.success) return malformed(name, reply);
+    return failure("rejected", `HTTP ${reply.status}: ${error.data.error}`);
+  }
+
+  return {
+    startDeviceLogin: (machineName, signal) =>
+      call<DeviceLogin>("startDeviceLogin", { json: { machineName } }, signal, (reply) => {
+        if (!isSuccess(reply)) return rejectedOrMalformed("startDeviceLogin", reply);
+        const parsed = DEVICE_LOGIN_BODY.safeParse(reply.body);
+        if (!parsed.success) return malformed("startDeviceLogin", reply);
+        const data = parsed.data.data;
+        return {
+          ok: true,
+          data: {
+            deviceCode: data.device_code,
+            userCode: data.user_code,
+            verificationUri: data.verification_uri,
+            intervalSeconds: data.interval,
+            expiresInSeconds: data.expires_in,
+          },
+        };
+      }),
+
+    pollDeviceLogin: (deviceCode, signal) =>
+      call<DeviceLoginPoll>("pollDeviceLogin", { json: { device_code: deviceCode } }, signal, (reply) => {
+        if (reply.status === 404 || reply.status === 409) {
+          // Unknown code, or a login already completed: terminal, and the user starts again.
+          const error = ERROR_BODY.safeParse(reply.body);
+          if (!error.success) return malformed("pollDeviceLogin", reply);
+          return { ok: true, data: { status: "cannot_continue", reason: error.data.error } };
+        }
+        if (!isSuccess(reply)) return rejectedOrMalformed("pollDeviceLogin", reply);
+        const parsed = POLL_BODY.safeParse(reply.body);
+        if (!parsed.success) return malformed("pollDeviceLogin", reply);
+        const poll = parsed.data.data;
+        if (poll.status !== "approved") return { ok: true, data: { status: poll.status } };
+        return { ok: true, data: { status: "approved", signIn: { token: poll.token, user: poll.user } } };
+      }),
+
+    revokeCliToken: (token, signal) =>
+      call<CliTokenRevocation>("revokeCliToken", { token }, signal, (reply) => {
+        // 401: missing, unknown, expired or already revoked. Signed out either way.
+        if (reply.status === 401) return { ok: true, data: { status: "already_invalid" } };
+        if (!isSuccess(reply)) return rejectedOrMalformed("revokeCliToken", reply);
+        if (!REVOKE_BODY.safeParse(reply.body).success) return malformed("revokeCliToken", reply);
+        return { ok: true, data: { status: "revoked" } };
+      }),
+  };
+}
+
+function isSuccess(reply: Reply): boolean {
+  return reply.status >= 200 && reply.status < 300;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function errorSuffix(reply: Reply): string {
+  const error = ERROR_BODY.safeParse(reply.body);
+  return error.success ? `: ${error.data.error}` : "";
+}
+
+/** " (ECONNREFUSED)" from fetch's TypeError cause, when Node gives one. */
+function networkCode(error: unknown): string {
+  const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
+  return typeof cause?.code === "string" ? ` (${cause.code})` : "";
+}
+
+function unavailable(reason: string): ApiResult<never> {
+  return failure("unavailable", reason);
+}
+
+function failure(type: ApiFailure["type"], reason: string): ApiResult<never> {
+  return { ok: false, failure: { type, reason } };
+}

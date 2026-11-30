@@ -14,13 +14,13 @@ const IN_FILE: SecretLocation = { type: "file", path: "/home/ada/.inbots/credent
 const ok = (status: CliTokenRevocation["status"]): ApiResult<CliTokenRevocation> => ({ ok: true, data: { status } });
 const fail = (type: ApiFailure["type"]): ApiResult<never> => ({ ok: false, failure: { type, reason: `${type} reason` } });
 
-function setUp(revokeCliToken: ApiResult<CliTokenRevocation>[], stored?: string) {
+function setUp(revokeCliToken: ApiResult<CliTokenRevocation>[], stored?: string, signal = new AbortController().signal) {
   const api = fakeInbotsApi({ revokeCliToken });
   const secrets = fakeSecretStore(stored === undefined ? {} : { [CLI_SIGN_IN_SECRET_NAME]: stored }, IN_FILE);
   const debug = fakeDebugLog();
   const run = async (): Promise<LogoutOutcome> => {
     try {
-      return await logout({ api, secrets, debug: debug.log }, new AbortController().signal);
+      return await logout({ api, secrets, debug: debug.log }, signal);
     } finally {
       debug.assertNoSecrets([SIGN_IN.token, SIGN_IN.user.email]);
     }
@@ -87,4 +87,13 @@ test("a read failure stops at read_stored_sign_in", async () => {
     failure: { step: "read_stored_sign_in", reason: "the system keychain didn't answer within 60 s" },
   });
   assert.deepEqual(api.calls, []);
+});
+
+test("Ctrl-C during the read rejects with AbortError and removes nothing", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const { api, secrets, run } = setUp([], encodeCliSignIn(SIGN_IN), controller.signal);
+  await assert.rejects(run(), { name: "AbortError" });
+  assert.deepEqual(api.calls, []);
+  assert.equal(isStored(secrets), true);
 });
