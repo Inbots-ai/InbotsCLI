@@ -67,7 +67,7 @@ test("a remove failure after a revoke stops at remove_sign_in", async () => {
   secrets.fail.remove = new Error("couldn't write ~/.inbots/credentials.json (permission denied)");
   assert.deepEqual(await run(), {
     status: "failed",
-    failure: { step: "remove_sign_in", reason: "couldn't write ~/.inbots/credentials.json (permission denied)" },
+    failure: { step: "remove_sign_in", reason: "couldn't write ~/.inbots/credentials.json (permission denied)", tokenRevoked: true },
   });
   assert.equal(api.calls.length, 1);
 });
@@ -96,4 +96,14 @@ test("Ctrl-C during the read rejects with AbortError and removes nothing", async
   await assert.rejects(run(), { name: "AbortError" });
   assert.deepEqual(api.calls, []);
   assert.equal(isStored(secrets), true);
+});
+
+test("an unreadable sign-in whose remove fails stops at remove_sign_in, with tokenRevoked false", async () => {
+  const { api, secrets, run } = setUp([], "{not json");
+  secrets.fail.remove = new Error("couldn't write ~/.inbots/credentials.json (permission denied)");
+  assert.deepEqual(await run(), {
+    status: "failed",
+    failure: { step: "remove_sign_in", reason: "couldn't write ~/.inbots/credentials.json (permission denied)", tokenRevoked: false },
+  });
+  assert.deepEqual(api.calls, []);
 });

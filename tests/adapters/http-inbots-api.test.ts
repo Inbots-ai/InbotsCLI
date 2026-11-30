@@ -143,7 +143,7 @@ test("an abort rejects with AbortError instead of returning a result", async () 
   });
 });
 
-test("no reason ever contains the token", async () => {
+test("no reason ever contains the token or the device code", async () => {
   // A server that echoes the token in its error, on every status the adapter turns into a reason.
   const replies = [errorReply(400, `bad token ${TOKEN}`), errorReply(500, `boom ${TOKEN}`)];
   await withApi({ "DELETE /api/cli/token": () => replies.shift() ?? "hang" }, async (api) => {
@@ -152,6 +152,10 @@ test("no reason ever contains the token", async () => {
       assert.equal(result.ok, false);
       assert.ok(!reasonOf(result).includes(TOKEN), reasonOf(result).replaceAll(TOKEN, "<leaked>"));
     }
+  });
+  await withApi({ "POST /api/cli/device/token": () => errorReply(400, `bad device_code ${DEVICE_CODE}`) }, async (api) => {
+    const result = await api.pollDeviceLogin(DEVICE_CODE, signal());
+    assert.deepEqual(result, { ok: false, failure: { type: "rejected", reason: "HTTP 400: bad device_code <redacted>" } });
   });
 });
 

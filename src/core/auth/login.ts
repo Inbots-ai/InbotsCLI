@@ -101,40 +101,35 @@ async function pollUntilApproved(
     waitedMs += waitMs;
     const polled = await api.pollDeviceLogin(device.deviceCode, signal);
     const result = polled.ok ? polled.data.status : polled.failure.type;
-    const stop = (failure: LoginFailure): PollResult => {
-      debug("login.poll", { attempt, result });
-      return { ok: false, failure };
-    };
 
+    let stopped: PollResult | undefined;
     let lastFailure: ApiFailure | undefined;
     if (polled.ok) {
       const poll = polled.data;
-      if (poll.status === "approved") {
-        debug("login.poll", { attempt, result });
-        return { ok: true, signIn: poll.signIn };
+      if (poll.status === "approved") stopped = { ok: true, signIn: poll.signIn };
+      else if (poll.status === "expired") stopped = { ok: false, failure: { step: "poll_device_login", ended: "expired" } };
+      else if (poll.status === "cannot_continue") {
+        stopped = { ok: false, failure: { step: "poll_device_login", ended: "cannot_continue", reason: poll.reason } };
+      } else {
+        waitMs = intervalMs; // pending
+        unavailableInARow = 0;
       }
-      if (poll.status === "expired") return stop({ step: "poll_device_login", ended: "expired" });
-      if (poll.status === "cannot_continue") return stop({ step: "poll_device_login", ended: "cannot_continue", reason: poll.reason });
-      waitMs = intervalMs; // pending
-      unavailableInARow = 0;
     } else if (polled.failure.type === "unavailable") {
       lastFailure = polled.failure;
       waitMs = Math.min(waitMs * 2, MAX_WAIT_MS);
       unavailableInARow++;
       if (unavailableInARow === UNAVAILABLE_POLLS_BEFORE_STILL_TRYING) options.onStillTrying();
     } else {
-      return stop({ step: "poll_device_login", apiFailure: polled.failure });
+      stopped = { ok: false, failure: { step: "poll_device_login", apiFailure: polled.failure } };
     }
 
-    if (waitedMs >= deadlineMs) {
-      debug("login.poll", { attempt, result });
-      debug("login.deadline", { waited_ms: waitedMs });
-      const failure: LoginFailure = lastFailure
-        ? { step: "poll_device_login", apiFailure: lastFailure }
-        : { step: "poll_device_login", ended: "expired" };
-      return { ok: false, failure };
+    const atDeadline = stopped === undefined && waitedMs >= deadlineMs;
+    if (atDeadline) {
+      stopped = { ok: false, failure: lastFailure ? { step: "poll_device_login", apiFailure: lastFailure } : { step: "poll_device_login", ended: "expired" } };
     }
-    debug("login.poll", { attempt, result, next_wait_ms: waitMs });
+    debug("login.poll", stopped ? { attempt, result } : { attempt, result, next_wait_ms: waitMs });
+    if (atDeadline) debug("login.deadline", { waited_ms: waitedMs });
+    if (stopped) return stopped;
   }
 }
 
