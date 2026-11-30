@@ -9,26 +9,34 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Users need 24 or newer; the team develops on 26.
+        node: [24, 26]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 26
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm run typecheck
+      - name: Typecheck (once; tsc doesn't depend on the Node version)
+        if: matrix.node == 26
+        run: npm run typecheck
       - run: npm test
       - run: npm run build
       - name: The bundle starts and carries the package.json version
         run: test "$(node dist/inbots.js --version)" = "$(node -p 'require("./package.json").version')"
       - uses: actions/setup-node@v7
+        if: matrix.node == 26
         with:
-          node-version: 24
+          node-version: 22
       - name: On an older Node the bundle prints the version message and exits 1
+        if: matrix.node == 26
         # Explicit exit-code check: bash's set -e ignores a failure under `!`.
         run: |
           node --version
           code=0
           node dist/inbots.js --version 2> err.txt || code=$?
           test "$code" -eq 1
-          grep -q "needs Node 26" err.txt
+          grep -q "needs Node 24" err.txt
