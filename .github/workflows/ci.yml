@@ -40,3 +40,21 @@ jobs:
           node dist/inbots.js --version 2> err.txt || code=$?
           test "$code" -eq 1
           grep -q "needs Node 24" err.txt
+
+  # The real system keychain, which npm test never touches. macOS and Windows
+  # runners have an unlocked login keychain / Credential Manager; headless Ubuntu
+  # has no Secret Service, so the smoke test expects SecretStoreUnavailableError.
+  keychain-smoke:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: node tests/smoke/real-keychain-smoke.ts
