@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findBoundaryViolations, importsOf, readSourceFiles, type SourceFile } from "../support/boundaries.ts";
+import { findBoundaryViolations, importSpecifiers, readSourceFiles, type SourceFile } from "../support/import-boundary-rules.ts";
 
 const GROUPS = ["auth", "networking", "harness"];
 
@@ -66,7 +66,7 @@ test("core importing node:fs, node:http or a package is a violation", () => {
   for (const specifier of ["node:fs", "node:http", "zod", "fs"]) {
     assertOneViolation(
       [{ path: "src/core/inbox.ts", source: `import * as x from "${specifier}";` }],
-      `src/core/inbox.ts:1 imports ${specifier} (rule 1`,
+      `src/core/inbox.ts:1 imports ${specifier} (core-imports`,
     );
   }
 });
@@ -77,7 +77,7 @@ test("each of auth, networking and harness importing another is a violation (all
     for (const to of GROUPS.filter((group) => group !== from)) {
       assertOneViolation(
         [{ path: `src/core/${from}/a.ts`, source: `import { b } from "../${to}/b.ts";` }],
-        `src/core/${from}/a.ts:1 imports src/core/${to}/b.ts (rule 2`,
+        `src/core/${from}/a.ts:1 imports src/core/${to}/b.ts (groups-apart`,
       );
       pairs++;
     }
@@ -89,7 +89,7 @@ test("a shared core file importing a use-case group is a violation", () => {
   for (const group of GROUPS) {
     assertOneViolation(
       [{ path: "src/core/sync-inbox.ts", source: `import { x } from "./${group}/x.ts";` }],
-      `src/core/sync-inbox.ts:1 imports src/core/${group}/x.ts (rule 2`,
+      `src/core/sync-inbox.ts:1 imports src/core/${group}/x.ts (groups-apart`,
     );
   }
 });
@@ -98,11 +98,11 @@ test("a port importing outside src/ports is a violation", () => {
   assert.deepEqual(violationsIn("src/ports/local-store.ts", 'import type { Inbox } from "./inbox-types.ts";'), []);
   assertOneViolation(
     [{ path: "src/ports/local-store.ts", source: 'import type { Inbox } from "../core/inbox.ts";' }],
-    "src/ports/local-store.ts:1 imports src/core/inbox.ts (rule 3",
+    "src/ports/local-store.ts:1 imports src/core/inbox.ts (ports-types-only",
   );
   assertOneViolation(
     [{ path: "src/ports/local-store.ts", source: 'import type { z } from "zod";' }],
-    "src/ports/local-store.ts:1 imports zod (rule 3",
+    "src/ports/local-store.ts:1 imports zod (ports-types-only",
   );
 });
 
@@ -128,7 +128,7 @@ test("a port declaring a function or value is a violation", () => {
   ]) {
     assertOneViolation(
       [{ path: "src/ports/secret-store.ts", source: `\n${declaration}` }],
-      `src/ports/secret-store.ts:2 declares a runtime ${kind} (rule 3`,
+      `src/ports/secret-store.ts:2 declares a runtime ${kind} (ports-types-only`,
     );
   }
 });
@@ -164,7 +164,7 @@ test("a violation names the line of the import, not of an export list above it",
   );
 });
 
-test("importsOf finds static, multi-line, type-only, re-export (including export type … from), side-effect and dynamic imports", () => {
+test("importSpecifiers finds static, multi-line, type-only, re-export (including export type … from), side-effect and dynamic imports", () => {
   const source = [
     'import a from "./static.ts";',
     "import {",
@@ -181,7 +181,7 @@ test("importsOf finds static, multi-line, type-only, re-export (including export
     "export function notAnImport() {}",
     'const fromWord = "from";',
   ].join("\n");
-  assert.deepEqual(importsOf(source), [
+  assert.deepEqual(importSpecifiers(source), [
     "./static.ts",
     "./multi-line.ts",
     "./type-only.ts",
@@ -194,7 +194,7 @@ test("importsOf finds static, multi-line, type-only, re-export (including export
   ]);
 });
 
-test("importsOf ignores a commented-out import", () => {
+test("importSpecifiers ignores a commented-out import", () => {
   const source = [
     '// import { old } from "./line-comment.ts";',
     '/* import { older } from "./block-comment.ts"; */',
@@ -203,5 +203,5 @@ test("importsOf ignores a commented-out import", () => {
     "*/",
     'import { kept } from "./kept.ts";',
   ].join("\n");
-  assert.deepEqual(importsOf(source), ["./kept.ts"]);
+  assert.deepEqual(importSpecifiers(source), ["./kept.ts"]);
 });

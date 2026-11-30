@@ -30,11 +30,11 @@ export function readSourceFiles(dir: string): SourceFile[] {
     });
 }
 
-export function importsOf(source: string): string[] {
-  return importsWithIndex(source).map((found) => found.specifier);
+export function importSpecifiers(source: string): string[] {
+  return findImports(source).map((found) => found.specifier);
 }
 
-/** One line per broken rule, as `path:line what (rule)`. Empty means the tree is clean. */
+/** One line per broken rule, as `path:line what (rule-name: what it says)`. Empty means the tree is clean. */
 export function findBoundaryViolations(files: SourceFile[]): string[] {
   const violations: string[] = [];
   for (const file of files) {
@@ -42,44 +42,49 @@ export function findBoundaryViolations(files: SourceFile[]): string[] {
     const inPorts = file.path.startsWith("src/ports/");
     if (!inCore && !inPorts) continue;
 
-    for (const found of importsWithIndex(file.source)) {
+    for (const found of findImports(file.source)) {
       const target = resolveImport(file.path, found.specifier);
-      const where = `${file.path}:${lineAt(file.source, found.index)} imports ${target}`;
+      const violationPrefix = `${file.path}:${lineNumberAt(file.source, found.index)} imports ${target}`;
       if (inPorts) {
-        if (!target.startsWith("src/ports/")) violations.push(`${where} (rule 3: ports import only ports)`);
+        if (!target.startsWith("src/ports/")) violations.push(`${violationPrefix} (ports-types-only: ports import only ports)`);
         continue;
       }
-      const local = target.startsWith("src/");
-      if (local ? !target.startsWith("src/ports/") && !target.startsWith("src/core/") : !BUILTINS_ALLOWED_IN_CORE.includes(target)) {
-        violations.push(`${where} (rule 1: core reaches out only through ports)`);
+      if (!isAllowedInCore(target)) {
+        violations.push(`${violationPrefix} (core-imports: core reaches out only through ports)`);
         continue;
       }
       const targetGroup = useCaseGroupOf(target);
       if (targetGroup !== undefined && targetGroup !== useCaseGroupOf(file.path)) {
-        violations.push(`${where} (rule 2: auth, networking and harness stay apart)`);
+        violations.push(`${violationPrefix} (groups-apart: auth, networking and harness stay apart)`);
       }
     }
 
     // Core may use fetch and process directly (Harmit), so only ports get a check beyond imports.
     if (inPorts) {
-      const code = blankOut(file.source, { strings: true });
+      const code = blankCommentsAndStrings(file.source);
       for (const match of code.matchAll(RUNTIME_DECLARATION)) {
         const what = match[1] ?? "default export";
-        violations.push(`${file.path}:${lineAt(code, match.index)} declares a runtime ${what} (rule 3: ports are types only)`);
+        violations.push(`${file.path}:${lineNumberAt(code, match.index)} declares a runtime ${what} (ports-types-only: ports are types only)`);
       }
     }
   }
   return violations;
 }
 
-function importsWithIndex(source: string): FoundImport[] {
+function findImports(source: string): FoundImport[] {
   // Comments are blanked so a commented-out import isn't counted; strings stay, they hold the specifiers.
-  const code = blankOut(source, { strings: false });
+  const code = blankComments(source);
   const found: FoundImport[] = [];
   for (const pattern of [STATIC_IMPORT, SIDE_EFFECT_IMPORT, DYNAMIC_IMPORT]) {
     for (const match of code.matchAll(pattern)) found.push({ specifier: match[2] ?? "", index: match.index });
   }
   return found.sort((a, b) => a.index - b.index);
+}
+
+/** core-imports: another src/core or src/ports file, or an allowed builtin. Never an adapter, main.ts or a package. */
+function isAllowedInCore(target: string): boolean {
+  const isInSrc = target.startsWith("src/");
+  return isInSrc ? target.startsWith("src/ports/") || target.startsWith("src/core/") : BUILTINS_ALLOWED_IN_CORE.includes(target);
 }
 
 function resolveImport(fromPath: string, specifier: string): string {
@@ -94,10 +99,18 @@ function useCaseGroupOf(path: string): string | undefined {
     : undefined;
 }
 
-function lineAt(text: string, index: number): number {
+function lineNumberAt(text: string, index: number): number {
   let line = 1;
   for (let i = 0; i < index; i++) if (text[i] === "\n") line++;
   return line;
+}
+
+function blankComments(source: string): string {
+  return blankOut(source, false);
+}
+
+function blankCommentsAndStrings(source: string): string {
+  return blankOut(source, true);
 }
 
 /**
@@ -107,11 +120,11 @@ function lineAt(text: string, index: number): number {
 // ponytail: a template's ${…} is treated as literal text, and there's no regex-literal detection, so a
 // backtick inside ${…} or a quote inside a /regex/ shifts string state. No rule reads code inside a
 // template today; move to a tokenizer if one ever does, or a wrong or missing violation shows up.
-function blankOut(source: string, options: { strings: boolean }): string {
+function blankOut(source: string, strings: boolean): string {
   let out = "";
   let i = 0;
   const blank = (char: string) => (char === "\n" ? "\n" : " ");
-  const literal = (char: string) => (options.strings ? blank(char) : char);
+  const literal = (char: string) => (strings ? blank(char) : char);
   while (i < source.length) {
     const char = source[i] ?? "";
     const next = source[i + 1];
