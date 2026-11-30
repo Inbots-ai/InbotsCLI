@@ -94,7 +94,7 @@ test("an unknown flag or a positional argument exits 2 with the usage line", asy
   for (const args of [["--force"], ["now"]]) {
     const { run, err } = setUp({});
     assert.equal(await run(args), 2, args.join(" "));
-    assert.ok(err.join("").endsWith("\nUsage: inbots auth logout\n"), err.join(""));
+    assert.ok(err.join("").endsWith("\nUsage: inbots auth logout [options]\n"), err.join(""));
   }
 });
 

@@ -5,7 +5,7 @@ import { login, type AuthPorts, type LoginOptions } from "../../../../../core/au
 import type { Command } from "../../command-dispatch.ts";
 import { codeReadyText, loginOutcomeText, STILL_TRYING_TEXT } from "./auth-command-messages.ts";
 
-const USAGE = "Usage: inbots auth login [--no-browser]";
+const USAGE = "Usage: inbots auth login [options]";
 
 export function createAuthLoginCommand(deps: {
   ports: () => AuthPorts;
@@ -17,6 +17,8 @@ export function createAuthLoginCommand(deps: {
   return {
     summary: "Sign this machine in to Inbots",
     usage: USAGE,
+    options: [{ flags: "--no-browser", description: "Show the link and code, don't open a browser" }],
+    example: "inbots auth login",
     async run(args, io, signal) {
       const { values } = parseArgs({
         args,

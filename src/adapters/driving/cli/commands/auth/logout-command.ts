@@ -5,12 +5,13 @@ import { logout } from "../../../../../core/auth/logout.ts";
 import type { Command } from "../../command-dispatch.ts";
 import { logoutOutcomeText } from "./auth-command-messages.ts";
 
-const USAGE = "Usage: inbots auth logout";
+const USAGE = "Usage: inbots auth logout [options]";
 
 export function createAuthLogoutCommand(deps: { ports: () => AuthPorts }): Command {
   return {
     summary: "Revoke this machine's sign-in and remove it",
     usage: USAGE,
+    example: "inbots auth logout",
     async run(args, io, signal) {
       parseArgs({ args, options: {}, allowPositionals: false, strict: true });
       const outcome = await logout(deps.ports(), signal);
