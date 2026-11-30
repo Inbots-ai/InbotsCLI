@@ -36,6 +36,16 @@ test("a value with a space, quote or newline is JSON-quoted, so one event is alw
   assert.ok(line.includes(' empty=""'));
 });
 
+test("a control character, `=` or backslash is JSON-quoted, so a line can't carry a terminal escape or read as two pairs", () => {
+  const { lines, debug } = capturedDebugLog();
+  debug("keychain.call", { escape: "a\u001b[2Jb", pair: "a=b", backslash: "a\\b" });
+  const line = lines[0] ?? "";
+  assert.ok(!line.includes("\u001b"), "no raw ESC");
+  assert.ok(line.includes(' escape="a\\u001b[2Jb"'));
+  assert.ok(line.includes(' pair="a=b"'));
+  assert.ok(line.includes(' backslash="a\\\\b"'));
+});
+
 test("NO_DEBUG writes nothing", () => {
   const original = process.stderr.write;
   let written = "";

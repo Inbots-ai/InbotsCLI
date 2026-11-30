@@ -1,8 +1,7 @@
 // The one place that knows every part: it builds the adapters, fills the command
 // table and hands both to dispatch. Later steps add their commands here.
 import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-log.ts";
-import { dispatch } from "./adapters/driving/cli/command-dispatch.ts";
-import type { Command, CommandGroup, Io } from "./adapters/driving/cli/command-dispatch.ts";
+import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
 
 export const commands: Record<string, Command | CommandGroup> = {};
 

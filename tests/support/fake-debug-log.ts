@@ -16,10 +16,12 @@ export function fakeDebugLog(): FakeDebugLog {
     log: (event, fields = {}) => void events.push({ event, fields }),
     events,
     assertNoSecrets(values) {
-      const logged = JSON.stringify(events);
+      // The raw strings, not JSON.stringify(events): JSON escapes `"` and `\`, so a
+      // secret holding one would slip past `includes`.
+      const logged = events.flatMap(({ event, fields }) => [event, ...Object.values(fields).map(String)]);
       for (const value of values) {
         assert.ok(value.length > 0, "assertNoSecrets was given an empty value");
-        assert.ok(!logged.includes(value), "a secret appeared in a debug event");
+        assert.ok(!logged.some((text) => text.includes(value)), "a secret appeared in a debug event");
       }
     },
   };
