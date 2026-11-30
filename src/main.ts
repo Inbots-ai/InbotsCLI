@@ -12,6 +12,7 @@ import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-l
 import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/logout-command.ts";
+import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/list-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
 import type { CorePorts } from "./core/core-ports.ts";
 import type { DebugLog } from "./ports/debug-log.ts";
@@ -42,6 +43,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
         }),
         logout: createAuthLogoutCommand({ ports }),
       },
+    },
+    workspace: {
+      summary: "See the workspaces you belong to",
+      subcommands: { list: createWorkspaceListCommand({ ports }) },
     },
   };
   return dispatch(commands, argv, io, controller.signal, debug);
