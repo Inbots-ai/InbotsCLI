@@ -11,46 +11,62 @@ backend API, never to the MCP server, and never fetches a message body.
 
 ```
 src/
-  bin.ts                 process entry: checks the Node version, then loads main
-  node-version.ts        the minimum Node and the check; imports nothing
-  main.ts                composition root: commands, help, dispatch; builds adapters and plugs them into ports
-  core/                  business logic
-    auth/                device login, agent setup
-    networking/          webhooks, listening
-    harness/             check-updates, session guard, update text
-    *.ts                 shared core: inbox rules, syncInbox, diagnose
-  ports/                 interfaces only: inbots-api.ts, secret-store.ts, local-store.ts
+  bin.ts                     process entry: checks the Node version, then loads main; holds the exit guard
+  node-version-check.ts      the minimum Node and the check; imports nothing
+  main.ts                    wiring only: Ctrl-C, builds the adapters lazily, the command table
+  core/                      business logic
+    auth/                    login.ts, logout.ts, stored-cli-sign-in.ts; later agent setup
+    networking/              webhooks, listening (later)
+    harness/                 check-updates, session guard, update text (later)
+  ports/                     interfaces and types only: inbots-api.ts, secret-store.ts, debug-log.ts
   adapters/
-    driving/             code that calls the core
-      cli/               one file per command
-      hook/              check-updates (later one file per --harness)
-      webhook-server.ts
-      poll-timer.ts
-    driven/              code that fills a port: http-inbots-api.ts, keychain-secret-store.ts, file-local-store.ts
+    driving/                 code that calls the core
+      cli/                   command-dispatch.ts, open-in-browser.ts
+        commands/<group>/    one file per command, e.g. commands/auth/login-command.ts
+    driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts
+      secret-store/          a port with several implementations gets a folder
 tests/
-  support/boundaries.ts  the boundary checker
-  fakes.ts               fakePorts(): in-memory versions of the three ports
-  unit/                  core against the fakes, plus boundaries.test.ts
-  adapters/              adapters against a temp folder or a local port
+  support/                   import-boundary-rules.ts, fake-inbots-api.ts, fake-secret-store.ts,
+                             fake-debug-log.ts, fake-inbots-server.ts
+  unit/                      core and dispatch against the fakes, plus import-boundary-rules.test.ts
+  adapters/                  adapters against a temp folder or fake-inbots-server; mirrors src/adapters
 ```
 
-Folders appear when their first file does. `tests/unit/boundaries.test.ts` enforces three rules:
+Folders appear when their first file does. `tests/unit/import-boundary-rules.test.ts` enforces three
+rules, named in every violation:
 
-1. **Core reaches out only through ports.** A file in `src/core/` imports only `src/ports/`, other
-   `src/core/` files and `node:crypto`. Not adapters, not `main.ts`, no other `node:` module, no package.
-2. **Use-case groups stay apart.** `core/auth`, `core/networking` and `core/harness` never import each
-   other, and shared core files never import any of them.
-3. **Ports are types only.** A file in `src/ports/` imports only other ports and declares no runtime
-   value (`export function`, `const`, `let`, `class`).
+- **core-imports.** A file in `src/core/` imports only `src/ports/`, other `src/core/` files and
+  `node:crypto`. Not adapters, not `main.ts`, no other `node:` module, no package.
+- **groups-apart.** `core/auth`, `core/networking` and `core/harness` never import each other, and
+  shared core files never import any of them.
+- **ports-types-only.** A file in `src/ports/` imports only other ports and declares no runtime value
+  (function, const/let/var, class, enum, namespace or a non-type default export), exported or not.
 
 Adapters may import each other and the core, and `main.ts` may import anything.
 
+## When something gets its own file
+
+A type, function, constant or class gets its own file only if it passes one of these tests. One yes is
+enough; with none, it goes in the file of the code that uses it.
+
+| Test | Passes: own file | Fails: stays with its user |
+|------|------------------|----------------------------|
+| 1. It stands on its own: someone would open it alone to understand or change one thing. | `login.ts`, `logout-command.ts`, `ports/secret-store.ts` | `SecretStoreUnavailableError` means nothing without the picker, so it lives in `secret-store-picker.ts`. |
+| 2. It changes for its own reasons: its usual edits don't force an edit next door. | `http-inbots-api.ts` changes with the server contract, `auth-command-messages.ts` with the wording. | The ROUTES table and zod schemas change only with `http-inbots-api.ts`, so they stay in it. |
+| 3. It has, or deserves, its own test file. | `keychain-secret-store.ts`, `secret-store-picker.ts`, `open-in-browser.ts` | `KEYCHAIN_TIMEOUT_MS` is tested in the keychain store's tests, so it lives in that store. |
+| 4. A structural reason forces it, written in a comment at the file's top. | `node-version-check.ts` must import nothing, so `bin.ts` can run it before anything else fails on an old Node. | "It might be reused later." No file is split out for reuse that doesn't exist yet. |
+
+- Size isn't a test. A small file that passes stays; a big file holding two things that each pass is split.
+- Groups count. Small things that belong together share one file: `ports/inbots-api.ts` holds the
+  interface and all its result types.
+- When unsure, keep it with its only user. Splitting later is cheap; scattered files aren't.
+
 ## Ports
 
-Three: `InbotsApi`, `SecretStore`, `LocalStore`. Each is an `interface` whose members are functions,
-with no classes and no DI container. A port is declared once and never reopened by declaration merging.
-An adapter that needs more writes its own `interface … extends` the port. Add a port only for
-something we may swap.
+`InbotsApi` (the server boundary), `SecretStore` and `DebugLog`. Each is an `interface` whose members are
+functions, or a plain function type, with no classes and no DI container. A port is declared once and
+never reopened by declaration merging. An adapter that needs more writes its own `interface … extends`
+the port. Add a port only for something we may swap.
 
 ## Code
 
@@ -64,7 +80,7 @@ something we may swap.
 
 Core may call `fetch` and read `process` directly when it needs to, but only then. Prefer the
 `InbotsApi` port for server calls, and pass values such as environment variables in as arguments, so
-core tests can use `fakePorts()`.
+core tests can use the fakes.
 
 ## Where types live
 
@@ -73,7 +89,9 @@ There's no types folder.
 - A type lives next to its first user.
 - Port interfaces go in `src/ports/`.
 - A type shared by several use-case groups moves to a shared core file such as `src/core/types.ts`.
-- Shell types (`Io`, `Command`, `CommandGroup`) stay in `src/main.ts`, and core never imports them.
+- Shell types (`Io`, `Command`, `CommandGroup`) live in `src/adapters/driving/cli/command-dispatch.ts`,
+  and core never imports them.
+- Union variants are told apart by `type`, results by `ok`, domain states by `status`. Never `kind`.
 
 ## Output streams
 
@@ -106,13 +124,21 @@ Never "try again" alone, never a status code in the headline, never a stack trac
 
 ## Tests
 
-Every change ships with tests, each named with what it proves. Core tests run against `fakePorts()`,
-adapter tests against a temp folder or a local port, and integration tests against a local server.
+Every change ships with tests, each named with what it proves. Core tests run against the fakes in
+`tests/support/` and assert the calls that happened; adapter tests run against a temp folder or
+`fake-inbots-server.ts`. Tests that use `fakeDebugLog` end with `assertNoSecrets`.
+
+## Debug output
+
+`INBOTS_DEBUG=1` writes one line per event to stderr (`inbots debug <time> <area.what> key=value…`).
+Core gets `DebugLog` through its ports and adapters take it in their options. Never log a token, device
+or user code, stored secret, email, request or response body, or header.
 
 ## Never
 
 - Print a key or token.
-- Write secrets outside the keychain.
+- Store a secret anywhere else: secrets go to the keychain. Only where a machine has none, they go to
+  `~/.inbots/credentials.json` (0600), and the user is told.
 - `npm publish`. Releases are Harmit's.
 - Read the server's code anywhere but `origin/main`, or edit the server repo.
 
@@ -130,6 +156,6 @@ a step's PRs are merged and green on `test`. Nothing goes to `main` until Harmit
 ## Git safety and setup
 
 - No `git stash`, `reset --hard`, `checkout .`, `clean`, or force-push over an open PR.
-- Development needs Node 26 (`nvm install 26`), which runs `.ts` files directly.
+- Node: users 24+, develop on 26 (`nvm install 26`), which runs `.ts` files directly.
 - Node never reads tsconfig, so `npm run typecheck` is the only type check.
 - Before pushing: `npm ci && npm run typecheck && npm test && npm run build`.
