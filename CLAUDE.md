@@ -54,7 +54,7 @@ enough; with none, it goes in the file of the code that uses it.
 | 1. It stands on its own: someone would open it alone to understand or change one thing. | `login.ts`, `logout-command.ts`, `ports/secret-store.ts` | `SecretStoreUnavailableError` means nothing without the picker, so it lives in `secret-store-picker.ts`. |
 | 2. It changes for its own reasons: its usual edits don't force an edit next door. | `http-inbots-api.ts` changes with the server contract, `auth-command-messages.ts` with the wording. | The ROUTES table and zod schemas change only with `http-inbots-api.ts`, so they stay in it. |
 | 3. It has, or deserves, its own test file. | `keychain-secret-store.ts`, `secret-store-picker.ts`, `open-in-browser.ts` | `KEYCHAIN_TIMEOUT_MS` is tested in the keychain store's tests, so it lives in that store. |
-| 4. A structural reason forces it, written in a comment at the file's top. | `node-version-check.ts` must import nothing; `stored-cli-sign-in.ts` is shared by login and logout, which mustn't import each other. | "It might be reused later." No file is split out for reuse that doesn't exist yet. |
+| 4. A structural reason forces it, written in a comment at the file's top. | `node-version-check.ts` must import nothing, so `bin.ts` can run it before anything else fails on an old Node. | "It might be reused later." No file is split out for reuse that doesn't exist yet. |
 
 - Size isn't a test. A small file that passes stays; a big file holding two things that each pass is split.
 - Groups count. Small things that belong together share one file: `ports/inbots-api.ts` holds the

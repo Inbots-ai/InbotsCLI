@@ -1,5 +1,5 @@
-// How the CLI's sign-in is stored in the SecretStore. Its own file because login and logout both
-// read it, and neither should import the other.
+// How the CLI's sign-in is stored in the SecretStore. Its own file because it changes only when the
+// stored format does, and it has its own tests; login and logout both use it.
 import type { CliSignIn } from "../../ports/inbots-api.ts";
 
 export const CLI_SIGN_IN_SECRET_NAME = "cli-sign-in";
@@ -19,7 +19,7 @@ export function decodeCliSignIn(secret: string): CliSignIn | undefined {
   if (!isRecord(parsed) || !isRecord(parsed.user)) return undefined;
   const { token } = parsed;
   const { id, username, email } = parsed.user;
-  if (typeof token !== "string" || typeof id !== "string" || typeof username !== "string" || typeof email !== "string") {
+  if (typeof token !== "string" || token === "" || typeof id !== "string" || typeof username !== "string" || typeof email !== "string") {
     return undefined;
   }
   return { token, user: { id, username, email } };

@@ -8,7 +8,7 @@ test("encode then decode returns the same sign-in", () => {
   assert.deepEqual(decodeCliSignIn(encodeCliSignIn(SIGN_IN)), SIGN_IN);
 });
 
-test("invalid JSON, a missing field or a wrong type decodes to undefined", () => {
+test("invalid JSON, a missing field, a wrong type or an empty token decodes to undefined", () => {
   for (const secret of [
     "not json",
     "null",
@@ -17,6 +17,7 @@ test("invalid JSON, a missing field or a wrong type decodes to undefined", () =>
     JSON.stringify({ token: "t" }),
     JSON.stringify({ token: "t", user: { id: "u1", username: "ada" } }),
     JSON.stringify({ token: 42, user: SIGN_IN.user }),
+    JSON.stringify({ token: "", user: SIGN_IN.user }),
     JSON.stringify({ token: "t", user: { ...SIGN_IN.user, email: null } }),
   ]) {
     assert.equal(decodeCliSignIn(secret), undefined, secret);

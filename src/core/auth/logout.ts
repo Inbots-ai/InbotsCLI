@@ -15,7 +15,7 @@ export type LogoutOutcome =
 export type LogoutFailure =
   | { step: "read_stored_sign_in"; reason: string }
   | { step: "revoke_cli_token"; apiFailure: ApiFailure } // nothing removed
-  | { step: "remove_sign_in"; reason: string }; // revoked, local copy left
+  | { step: "remove_sign_in"; reason: string; tokenRevoked: boolean }; // local copy left; false: an unreadable copy, nothing sent
 
 export async function logout(ports: AuthPorts, signal: AbortSignal): Promise<LogoutOutcome> {
   const { api, secrets, debug } = ports;
@@ -34,7 +34,9 @@ export async function logout(ports: AuthPorts, signal: AbortSignal): Promise<Log
   if (signIn === undefined) {
     // No token to send, so the server isn't called.
     const reason = await removeSignIn(secrets, debug, signal);
-    return reason === undefined ? { status: "removed_unreadable", removedFrom } : failed({ step: "remove_sign_in", reason });
+    return reason === undefined
+      ? { status: "removed_unreadable", removedFrom }
+      : failed({ step: "remove_sign_in", reason, tokenRevoked: false });
   }
 
   const revoked = await api.revokeCliToken(signIn.token, signal);
@@ -42,7 +44,7 @@ export async function logout(ports: AuthPorts, signal: AbortSignal): Promise<Log
   if (!revoked.ok) return failed({ step: "revoke_cli_token", apiFailure: revoked.failure });
 
   const reason = await removeSignIn(secrets, debug, signal);
-  if (reason !== undefined) return failed({ step: "remove_sign_in", reason });
+  if (reason !== undefined) return failed({ step: "remove_sign_in", reason, tokenRevoked: true });
   return { status: "signed_out", tokenWasAlreadyInvalid: revoked.data.status === "already_invalid", removedFrom };
 }
 

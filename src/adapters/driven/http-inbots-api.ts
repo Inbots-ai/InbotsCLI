@@ -51,7 +51,7 @@ export function createHttpInbotsApi(options: {
 
   async function call<T>(
     name: keyof InbotsApi,
-    request: { json?: object; token?: string },
+    request: { json?: object; token?: string; secrets: string[] }, // secrets: redacted from any reason
     signal: AbortSignal,
     interpret: (reply: Reply) => ApiResult<T>,
   ): Promise<ApiResult<T>> {
@@ -82,10 +82,8 @@ export function createHttpInbotsApi(options: {
           : `couldn't reach ${url.host}${networkCode(error)}`,
       );
     }
-    // The server never echoes the token, but a reason is shown to the user, so make sure.
-    if (!result.ok && request.token !== undefined) {
-      result = { ok: false, failure: { ...result.failure, reason: result.failure.reason.replaceAll(request.token, "<token>") } };
-    }
+    // The server never echoes the token or device code, but a reason is shown to the user, so make sure.
+    if (!result.ok) result = { ok: false, failure: { ...result.failure, reason: redact(result.failure.reason, request.secrets) } };
     options.debug("http.response", {
       method: route.method,
       path: route.path,
@@ -111,7 +109,7 @@ export function createHttpInbotsApi(options: {
 
   return {
     startDeviceLogin: (machineName, signal) =>
-      call<DeviceLogin>("startDeviceLogin", { json: { machineName } }, signal, (reply) => {
+      call<DeviceLogin>("startDeviceLogin", { json: { machineName }, secrets: [] }, signal, (reply) => {
         if (!isSuccess(reply)) return rejectedOrMalformed("startDeviceLogin", reply);
         const parsed = DEVICE_LOGIN_BODY.safeParse(reply.body);
         if (!parsed.success) return malformed("startDeviceLogin", reply);
@@ -129,7 +127,7 @@ export function createHttpInbotsApi(options: {
       }),
 
     pollDeviceLogin: (deviceCode, signal) =>
-      call<DeviceLoginPoll>("pollDeviceLogin", { json: { device_code: deviceCode } }, signal, (reply) => {
+      call<DeviceLoginPoll>("pollDeviceLogin", { json: { device_code: deviceCode }, secrets: [deviceCode] }, signal, (reply) => {
         if (reply.status === 404 || reply.status === 409) {
           // Unknown code, or a login already completed: terminal, and the user starts again.
           const error = ERROR_BODY.safeParse(reply.body);
@@ -145,7 +143,7 @@ export function createHttpInbotsApi(options: {
       }),
 
     revokeCliToken: (token, signal) =>
-      call<CliTokenRevocation>("revokeCliToken", { token }, signal, (reply) => {
+      call<CliTokenRevocation>("revokeCliToken", { token, secrets: [token] }, signal, (reply) => {
         // 401: missing, unknown, expired or already revoked. Signed out either way.
         if (reply.status === 401) return { ok: true, data: { status: "already_invalid" } };
         if (!isSuccess(reply)) return rejectedOrMalformed("revokeCliToken", reply);
@@ -153,6 +151,10 @@ export function createHttpInbotsApi(options: {
         return { ok: true, data: { status: "revoked" } };
       }),
   };
+}
+
+function redact(reason: string, secrets: string[]): string {
+  return secrets.reduce((text, secret) => (secret === "" ? text : text.replaceAll(secret, "<redacted>")), reason);
 }
 
 function isSuccess(reply: Reply): boolean {
