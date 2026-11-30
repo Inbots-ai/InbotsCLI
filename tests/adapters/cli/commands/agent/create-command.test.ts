@@ -176,6 +176,11 @@ test("a server message passes into --json as is", async () => {
   assert.deepEqual(JSON.parse(stderr), { ok: false, reason: "name_taken", message: "Username already taken" });
 });
 
+test("the retry line single-quotes odd arguments, so a copied $ or backtick stays literal", async () => {
+  const { stderr } = await run([...ARGS, "--description", "costs $5, it's `cheap`"], { answers: [fail("rejected", "HTTP 403: Forbidden")] });
+  assert.ok(stderr.endsWith(`  inbots agent create research-bot --workspace ${WORKSPACE} --description 'costs $5, it'\\''s \`cheap\`'\n`), stderr);
+});
+
 test("a missing name, a missing --workspace, an extra name or an unknown flag prints the usage, sends nothing and exits 2", async () => {
   for (const args of [["--workspace", WORKSPACE], ["research-bot"], ["research-bot", "other-bot", "--workspace", WORKSPACE], [...ARGS, "--colour"]]) {
     const { exitCode, stdout, stderr, api } = await run(args);

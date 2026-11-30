@@ -88,6 +88,7 @@ function fail(io: Io, json: boolean, reason: string, message: string, text: stri
   return 1;
 }
 
+// Single quotes so a copied retry line can't expand `$` or backticks in a description.
 function commandLine(args: string[]): string {
-  return ["inbots", "agent", "create", ...args.map((arg) => (/^[\w.:/@=-]+$/.test(arg) ? arg : JSON.stringify(arg)))].join(" ");
+  return ["inbots", "agent", "create", ...args.map((arg) => (/^[\w.:/@=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`))].join(" ");
 }
