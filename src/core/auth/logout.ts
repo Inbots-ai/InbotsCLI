@@ -3,8 +3,8 @@
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { ApiFailure } from "../../ports/inbots-api.ts";
 import type { SecretLocation, SecretStore } from "../../ports/secret-store.ts";
-import type { AuthPorts } from "./login.ts";
-import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn } from "./stored-cli-sign-in.ts";
+import type { CorePorts } from "../core-ports.ts";
+import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn } from "../stored-cli-sign-in.ts";
 
 export type LogoutOutcome =
   | { status: "not_signed_in" }
@@ -17,7 +17,7 @@ export type LogoutFailure =
   | { step: "revoke_cli_token"; apiFailure: ApiFailure } // nothing removed
   | { step: "remove_sign_in"; reason: string; tokenRevoked: boolean }; // local copy left; false: an unreadable copy, nothing sent
 
-export async function logout(ports: AuthPorts, signal: AbortSignal): Promise<LogoutOutcome> {
+export async function logout(ports: CorePorts, signal: AbortSignal): Promise<LogoutOutcome> {
   const { api, secrets, debug } = ports;
 
   let stored;

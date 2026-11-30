@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { logout, type LogoutOutcome } from "../../src/core/auth/logout.ts";
-import { CLI_SIGN_IN_SECRET_NAME, encodeCliSignIn } from "../../src/core/auth/stored-cli-sign-in.ts";
+import { CLI_SIGN_IN_SECRET_NAME, encodeCliSignIn } from "../../src/core/stored-cli-sign-in.ts";
 import type { ApiFailure, ApiResult, CliTokenRevocation } from "../../src/ports/inbots-api.ts";
 import type { SecretLocation } from "../../src/ports/secret-store.ts";
 import { fakeDebugLog } from "../support/fake-debug-log.ts";

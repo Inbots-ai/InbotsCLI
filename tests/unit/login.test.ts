@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { login, machineNameFrom, type LoginOutcome } from "../../src/core/auth/login.ts";
-import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn, encodeCliSignIn } from "../../src/core/auth/stored-cli-sign-in.ts";
+import { CLI_SIGN_IN_SECRET_NAME, decodeCliSignIn, encodeCliSignIn } from "../../src/core/stored-cli-sign-in.ts";
 import type { ApiFailure, ApiResult, CliSignIn, DeviceLogin, DeviceLoginPoll } from "../../src/ports/inbots-api.ts";
 import { fakeDebugLog } from "../support/fake-debug-log.ts";
 import { fakeInbotsApi, type InbotsApiScript, type ScriptedAnswer } from "../support/fake-inbots-api.ts";

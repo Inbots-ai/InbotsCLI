@@ -1,15 +1,26 @@
 // The Inbots server over HTTPS. Every wire detail stops here: routes, snake_case, HTTP codes and the zod
-// checks against contract rev 2 (task-testing/tester-b/cli-auth/contract.md). Core sees only port types.
+// checks against contract rev 4 (task-testing/tester-b/cli-auth/contract.md). Core sees only port types.
 import * as z from "zod/mini";
 import type { DebugLog } from "../../ports/debug-log.ts";
-import type { ApiFailure, ApiResult, CliTokenRevocation, DeviceLogin, DeviceLoginPoll, InbotsApi } from "../../ports/inbots-api.ts";
+import type {
+  AgentCreation,
+  ApiFailure,
+  ApiResult,
+  CliTokenRevocation,
+  DeviceLogin,
+  DeviceLoginPoll,
+  InbotsApi,
+  Workspace,
+} from "../../ports/inbots-api.ts";
 
-type Route = { method: "POST" | "DELETE"; path: `/api/${string}` };
+type Route = { method: "GET" | "POST" | "DELETE"; path: `/api/${string}` };
 
 const ROUTES = {
   startDeviceLogin: { method: "POST", path: "/api/cli/device" },
   pollDeviceLogin: { method: "POST", path: "/api/cli/device/token" },
   revokeCliToken: { method: "DELETE", path: "/api/cli/token" },
+  listWorkspaces: { method: "GET", path: "/api/workspaces" },
+  createAgent: { method: "POST", path: "/api/agents" },
 } as const satisfies Record<keyof InbotsApi, Route>; // tsc fails if a port method has no route
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -38,6 +49,15 @@ const POLL_BODY = success(
   ]),
 );
 const REVOKE_BODY = success(z.object({ revoked: z.literal(true) }));
+// Only the fields the port needs; zod drops the rest, so a new dashboard field changes nothing here.
+const WORKSPACES_BODY = success(z.array(z.object({ id: z.string(), name: z.string(), role: z.enum(["owner", "member"]) })));
+const AGENT_BODY = success(
+  z.object({ id: z.string(), username: z.string(), description: z.nullable(z.string()), apiKey: z.string() }),
+);
+
+// Errors that mean the request never left this machine. Anything else after fetch starts may have reached
+// the server, which matters for createAgent: the agent is committed before the answer is written.
+const NEVER_SENT_CODES = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
 
 type Reply = { status: number; body: unknown };
 
@@ -51,7 +71,13 @@ export function createHttpInbotsApi(options: {
 
   async function call<T>(
     name: keyof InbotsApi,
-    request: { json?: object; token?: string; secrets: string[] }, // secrets: redacted from any reason
+    request: {
+      json?: object;
+      token?: string;
+      headers?: Record<string, string>;
+      secrets: string[]; // redacted from any reason
+      mayHaveTakenEffect?: boolean; // createAgent: once sent, a lost answer is outcome_unknown, not unavailable
+    },
     signal: AbortSignal,
     interpret: (reply: Reply) => ApiResult<T>,
   ): Promise<ApiResult<T>> {
@@ -60,6 +86,7 @@ export function createHttpInbotsApi(options: {
     const startedAt = performance.now();
     let status: number | undefined;
     let result: ApiResult<T>;
+    signal.throwIfAborted(); // Ctrl-C before sending: nothing happened, so AbortError as for every call
     try {
       const response = await fetch(url, {
         method: route.method,
@@ -67,20 +94,30 @@ export function createHttpInbotsApi(options: {
           "User-Agent": options.userAgent,
           ...(request.json === undefined ? {} : { "Content-Type": "application/json" }),
           ...(request.token === undefined ? {} : { Authorization: `Bearer ${request.token}` }),
+          ...request.headers,
         },
         body: request.json === undefined ? undefined : JSON.stringify(request.json),
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       });
       status = response.status;
       const reply = { status, body: parseJson(await response.text()) };
-      result = status >= 500 ? unavailable(`${route.method} ${route.path} answered HTTP ${status}${errorSuffix(reply)}`) : interpret(reply);
+      if (status >= 500) {
+        const reason = `${route.method} ${route.path} answered HTTP ${status}${errorSuffix(reply)}`;
+        result = failure(request.mayHaveTakenEffect ? "outcome_unknown" : "unavailable", reason);
+      } else {
+        result = interpret(reply);
+      }
     } catch (error) {
-      signal.throwIfAborted(); // Ctrl-C is the caller's to handle, not a failure
-      result = unavailable(
-        error instanceof Error && error.name === "TimeoutError"
-          ? `${url.host} didn't answer within ${timeoutMs / 1000} s`
-          : `couldn't reach ${url.host}${networkCode(error)}`,
-      );
+      const timedOut = error instanceof Error && error.name === "TimeoutError";
+      const reason = timedOut ? `${url.host} didn't answer within ${timeoutMs / 1000} s` : `couldn't reach ${url.host}${networkCode(error)}`;
+      if (!request.mayHaveTakenEffect) {
+        signal.throwIfAborted(); // Ctrl-C is the caller's to handle, not a failure
+        result = unavailable(reason);
+      } else if (signal.aborted) {
+        result = failure("outcome_unknown", "cancelled");
+      } else {
+        result = failure(!timedOut && NEVER_SENT_CODES.includes(networkErrorCode(error) ?? "") ? "unavailable" : "outcome_unknown", reason);
+      }
     }
     // The server never echoes the token or device code, but a reason is shown to the user, so make sure.
     if (!result.ok) result = { ok: false, failure: { ...result.failure, reason: redact(result.failure.reason, request.secrets) } };
@@ -105,6 +142,11 @@ export function createHttpInbotsApi(options: {
     const error = ERROR_BODY.safeParse(reply.body);
     if (reply.status < 400 || !error.success) return malformed(name, reply);
     return failure("rejected", `HTTP ${reply.status}: ${error.data.error}`);
+  }
+
+  /** 401 on a call carrying the CLI token: the stored sign-in no longer works. */
+  function signInInvalid(reply: Reply): ApiResult<never> {
+    return failure("sign_in_invalid", `HTTP 401${errorSuffix(reply)}`);
   }
 
   return {
@@ -150,6 +192,44 @@ export function createHttpInbotsApi(options: {
         if (!REVOKE_BODY.safeParse(reply.body).success) return malformed("revokeCliToken", reply);
         return { ok: true, data: { status: "revoked" } };
       }),
+
+    listWorkspaces: (token, signal) =>
+      call<Workspace[]>("listWorkspaces", { token, secrets: [token] }, signal, (reply) => {
+        if (reply.status === 401) return signInInvalid(reply);
+        if (!isSuccess(reply)) return rejectedOrMalformed("listWorkspaces", reply);
+        const parsed = WORKSPACES_BODY.safeParse(reply.body);
+        if (!parsed.success) return malformed("listWorkspaces", reply);
+        return { ok: true, data: parsed.data.data };
+      }),
+
+    createAgent: (token, { workspaceId, username, description }, signal) =>
+      call<AgentCreation>(
+        "createAgent",
+        {
+          token,
+          headers: { "Inbots-Workspace": workspaceId },
+          json: description === undefined ? { username } : { username, description },
+          // The key arrives only in a 201, which is never a failure, so no reason can hold it.
+          secrets: [token],
+          mayHaveTakenEffect: true,
+        },
+        signal,
+        (reply) => {
+          if (reply.status === 401) return signInInvalid(reply);
+          const message = ERROR_BODY.safeParse(reply.body);
+          if (message.success && reply.status === 400) return { ok: true, data: { status: "invalid", message: message.data.error } };
+          if (message.success && reply.status === 404) return { ok: true, data: { status: "workspace_not_found", message: message.data.error } };
+          if (message.success && reply.status === 409) return { ok: true, data: { status: "name_taken", message: message.data.error } };
+          if (!isSuccess(reply)) return rejectedOrMalformed("createAgent", reply);
+          const parsed = AGENT_BODY.safeParse(reply.body);
+          if (!parsed.success || reply.status !== 201) {
+            // A 2xx means the server acted, so the agent likely exists but its key didn't arrive.
+            const { method, path } = ROUTES.createAgent;
+            return failure("outcome_unknown", `${method} ${path} answered HTTP ${reply.status} with a body outside the contract`);
+          }
+          return { ok: true, data: { status: "created", agent: parsed.data.data } };
+        },
+      ),
   };
 }
 
@@ -176,8 +256,13 @@ function errorSuffix(reply: Reply): string {
 
 /** " (ECONNREFUSED)" from fetch's TypeError cause, when Node gives one. */
 function networkCode(error: unknown): string {
+  const code = networkErrorCode(error);
+  return code === undefined ? "" : ` (${code})`;
+}
+
+function networkErrorCode(error: unknown): string | undefined {
   const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
-  return typeof cause?.code === "string" ? ` (${cause.code})` : "";
+  return typeof cause?.code === "string" ? cause.code : undefined;
 }
 
 function unavailable(reason: string): ApiResult<never> {
