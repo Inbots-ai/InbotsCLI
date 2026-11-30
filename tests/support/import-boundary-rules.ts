@@ -7,7 +7,7 @@ export type SourceFile = { path: string; source: string };
 
 type FoundImport = { specifier: string; index: number };
 
-const USE_CASE_GROUPS = ["auth", "networking", "harness"];
+const USE_CASE_GROUPS = ["auth", "workspace", "agent", "networking", "harness"];
 const BUILTINS_ALLOWED_IN_CORE = ["node:crypto"];
 
 // Import clauses hold only names, braces, commas, `*`, `as` and `type`, so the clause can span lines but
@@ -38,29 +38,17 @@ export function importSpecifiers(source: string): string[] {
 export function findBoundaryViolations(files: SourceFile[]): string[] {
   const violations: string[] = [];
   for (const file of files) {
-    const inCore = file.path.startsWith("src/core/");
-    const inPorts = file.path.startsWith("src/ports/");
-    if (!inCore && !inPorts) continue;
+    const checkImport = importRuleFor(file.path);
+    if (checkImport === undefined) continue;
 
     for (const found of findImports(file.source)) {
       const target = resolveImport(file.path, found.specifier);
-      const violationPrefix = `${file.path}:${lineNumberAt(file.source, found.index)} imports ${target}`;
-      if (inPorts) {
-        if (!target.startsWith("src/ports/")) violations.push(`${violationPrefix} (ports-types-only: ports import only ports)`);
-        continue;
-      }
-      if (!isAllowedInCore(target)) {
-        violations.push(`${violationPrefix} (core-imports: core reaches out only through ports)`);
-        continue;
-      }
-      const targetGroup = useCaseGroupOf(target);
-      if (targetGroup !== undefined && targetGroup !== useCaseGroupOf(file.path)) {
-        violations.push(`${violationPrefix} (groups-apart: auth, networking and harness stay apart)`);
-      }
+      const broken = checkImport(file.path, target);
+      if (broken) violations.push(`${file.path}:${lineNumberAt(file.source, found.index)} imports ${target} (${broken})`);
     }
 
     // Core may use fetch and process directly (Harmit), so only ports get a check beyond imports.
-    if (inPorts) {
+    if (file.path.startsWith("src/ports/")) {
       const code = blankCommentsAndStrings(file.source);
       for (const match of code.matchAll(RUNTIME_DECLARATION)) {
         const what = match[1] ?? "default export";
@@ -69,6 +57,40 @@ export function findBoundaryViolations(files: SourceFile[]): string[] {
     }
   }
   return violations;
+}
+
+/** Each checked folder's import rule: it returns the broken rule's text, or undefined when the import is fine. */
+type ImportRule = (fromPath: string, target: string) => string | undefined;
+
+function importRuleFor(path: string): ImportRule | undefined {
+  if (path.startsWith("src/ports/")) return portsImport;
+  if (path.startsWith("src/core/")) return coreImport;
+  if (path.startsWith("src/adapters/driving/")) return drivingImport;
+  if (path.startsWith("src/adapters/driven/")) return drivenImport;
+  return undefined; // main.ts and bin.ts may import anything
+}
+
+function portsImport(_fromPath: string, target: string): string | undefined {
+  return target.startsWith("src/ports/") ? undefined : "ports-types-only: ports import only ports";
+}
+
+function coreImport(fromPath: string, target: string): string | undefined {
+  if (!isAllowedInCore(target)) return "core-imports: core reaches out only through ports";
+  const targetGroup = useCaseGroupOf(target);
+  return targetGroup !== undefined && targetGroup !== useCaseGroupOf(fromPath)
+    ? `groups-apart: ${USE_CASE_GROUPS.join(", ")} stay apart`
+    : undefined;
+}
+
+function drivingImport(_fromPath: string, target: string): string | undefined {
+  return target.startsWith("src/adapters/driven/")
+    ? "driving-not-driven: commands reach driven adapters only through the ports main.ts hands them"
+    : undefined;
+}
+
+function drivenImport(_fromPath: string, target: string): string | undefined {
+  const inward = target.startsWith("src/core/") || target.startsWith("src/adapters/driving/") || target === "src/main.ts";
+  return inward ? "driven-not-inward: a driven adapter fills a port and knows nothing else" : undefined;
 }
 
 function findImports(source: string): FoundImport[] {

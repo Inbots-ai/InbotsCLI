@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { findBoundaryViolations, importSpecifiers, readSourceFiles, type SourceFile } from "../support/import-boundary-rules.ts";
 
-const GROUPS = ["auth", "networking", "harness"];
+const GROUPS = ["auth", "workspace", "agent", "networking", "harness"];
 
 function violationsIn(path: string, source: string): string[] {
   return findBoundaryViolations([{ path, source }]);
@@ -71,7 +71,7 @@ test("core importing node:fs, node:http or a package is a violation", () => {
   }
 });
 
-test("each of auth, networking and harness importing another is a violation (all six pairs)", () => {
+test("each use-case group importing another is a violation (all 20 pairs, the six among auth, workspace and agent included)", () => {
   let pairs = 0;
   for (const from of GROUPS) {
     for (const to of GROUPS.filter((group) => group !== from)) {
@@ -82,7 +82,7 @@ test("each of auth, networking and harness importing another is a violation (all
       pairs++;
     }
   }
-  assert.equal(pairs, 6);
+  assert.equal(pairs, 20);
 });
 
 test("a shared core file importing a use-case group is a violation", () => {
@@ -92,6 +92,53 @@ test("a shared core file importing a use-case group is a violation", () => {
       `src/core/sync-inbox.ts:1 imports src/core/${group}/x.ts (groups-apart`,
     );
   }
+});
+
+test("driving-not-driven: a driving adapter importing a driven one is a violation, import type included", () => {
+  for (const clause of ["import { createHttpInbotsApi }", "import type { HttpInbotsApiOptions }"]) {
+    assertOneViolation(
+      [{ path: "src/adapters/driving/cli/commands/agent/create-command.ts", source: `${clause} from "../../../../driven/http-inbots-api.ts";` }],
+      "src/adapters/driving/cli/commands/agent/create-command.ts:1 imports src/adapters/driven/http-inbots-api.ts (driving-not-driven",
+    );
+  }
+});
+
+test("a driving adapter importing core, ports, other driving files and node: modules is allowed", () => {
+  const source = [
+    'import { createAgent } from "../../../../../core/agent/create-agent.ts";',
+    'import type { InbotsApi } from "../../../../../ports/inbots-api.ts";',
+    'import type { Command } from "../../command-dispatch.ts";',
+    'import { parseArgs } from "node:util";',
+  ].join("\n");
+  assert.deepEqual(violationsIn("src/adapters/driving/cli/commands/agent/create-command.ts", source), []);
+});
+
+test("driven-not-inward: a driven adapter importing core, a driving adapter or main.ts is a violation", () => {
+  for (const [specifier, target] of [
+    ["../../core/stored-cli-sign-in.ts", "src/core/stored-cli-sign-in.ts"],
+    ["../driving/cli/command-dispatch.ts", "src/adapters/driving/cli/command-dispatch.ts"],
+    ["../../main.ts", "src/main.ts"],
+  ]) {
+    assertOneViolation(
+      [{ path: "src/adapters/driven/http-inbots-api.ts", source: `import type { X } from "${specifier}";` }],
+      `src/adapters/driven/http-inbots-api.ts:1 imports ${target} (driven-not-inward`,
+    );
+  }
+});
+
+test("a driven adapter importing ports, other driven files, node: modules and packages is allowed", () => {
+  const source = [
+    'import type { SecretStore } from "../../ports/secret-store.ts";',
+    'import { fileSecretStore } from "./file-secret-store.ts";',
+    'import { readFile } from "node:fs/promises";',
+    'import * as z from "zod/mini";',
+  ].join("\n");
+  assert.deepEqual(violationsIn("src/adapters/driven/secret-store/secret-store-picker.ts", source), []);
+});
+
+test("main.ts may import anything", () => {
+  const source = ['import { createHttpInbotsApi } from "./adapters/driven/http-inbots-api.ts";', 'import { login } from "./core/auth/login.ts";'].join("\n");
+  assert.deepEqual(violationsIn("src/main.ts", source), []);
 });
 
 test("a port importing outside src/ports is a violation", () => {
