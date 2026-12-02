@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFileSecretStore } from "../../../src/adapters/driven/secret-store/file-secret-store.ts";
@@ -94,4 +94,44 @@ test("on win32 a wide mode gives no warning, and read and write still work (the 
   await store.write("cli-sign-in", "t", signal);
   assert.deepEqual(await store.read("cli-sign-in", signal), { secret: "t", location: { type: "file", path } });
   assert.deepEqual(warnings, []);
+});
+
+test("concurrent writes from two stores on one file all survive (the write lock)", async (t) => {
+  const { path, debug } = await fileStore(t);
+  const store = createFileSecretStore({ path, platform: process.platform, warn: () => {}, debug: debug.log });
+  const other = createFileSecretStore({ path, platform: process.platform, warn: () => {}, debug: debug.log });
+  const names = Array.from({ length: 20 }, (_, i) => `agent:a${i}:webhook`);
+  await Promise.all(names.map((name, i) => (i % 2 === 0 ? store : other).write(name, `secret-${i}`, signal)));
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  assert.deepEqual(Object.keys(saved).sort(), [...names].sort());
+  assert.deepEqual(await readdir(join(path, "..")), ["credentials.json"], "the lock file is gone afterwards");
+});
+
+test("a lock held by a live run makes a write wait, then fail with the lock's path when it never frees", async (t) => {
+  const { path, folder } = await fileStore(t);
+  const store = createFileSecretStore({ path, platform: process.platform, warn: () => {}, debug: () => {}, lockWaitMs: 60 });
+  await mkdir(folder, { recursive: true });
+  await writeFile(`${path}.lock`, "");
+  await assert.rejects(store.write("cli-sign-in", "a", signal), {
+    message: `${path} is being changed by another inbots command; if none is running, delete ${path}.lock`,
+  });
+  await assert.rejects(readFile(path, "utf8"), { code: "ENOENT" }, "nothing was written");
+});
+
+test("a lock left by a crashed run (older than 30 s) is removed and the write goes ahead", async (t) => {
+  const { path, folder, debug } = await fileStore(t);
+  const store = createFileSecretStore({ path, platform: process.platform, warn: () => {}, debug: debug.log, lockWaitMs: 60 });
+  await mkdir(folder, { recursive: true });
+  await writeFile(`${path}.lock`, "");
+  const old = new Date(Date.now() - 60_000);
+  await utimes(`${path}.lock`, old, old);
+  await store.write("cli-sign-in", "a", signal);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), { "cli-sign-in": "a" });
+  assert.ok(debug.events.some((event) => event.fields.stale_lock_removed === true));
+});
+
+test("remove of a name that isn't stored creates no folder and takes no lock", async (t) => {
+  const { store, folder } = await fileStore(t);
+  await store.remove("cli-sign-in", signal);
+  await assert.rejects(stat(folder), { code: "ENOENT" });
 });
