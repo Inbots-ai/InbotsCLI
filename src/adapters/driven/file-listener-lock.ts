@@ -1,7 +1,10 @@
 // ListenerLock on disk: ~/.inbots/listener.lock holds the running listener and its stop token (0600, created
 // with O_EXCL so only one start can win), and ~/.inbots/listener.json holds what the listener last did.
-// "Alive" needs two things, because a pid can be reused after a crash: the pid runs, and the control port
-// written in the lock answers GET /listener with the lock's instanceId.
+// A holder is judged by its pid and by what its control port does with GET /listener:
+//   answers with the lock's instanceId → ours, alive
+//   refuses the connection, or answers as someone else → not ours: the pid or the port was reused, the
+//     lock is stale, and nothing may be killed
+//   accepts but never answers → hung (or busy): still alive, so claim refuses it and stopHolder may kill it
 import { randomBytes } from "node:crypto";
 import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,6 +16,8 @@ const FOLDER_MODE = 0o700;
 const FILE_MODE = 0o600;
 const PROBE_TIMEOUT_MS = 1000;
 const PROBE_ATTEMPTS = 2; // a busy event loop or a laptop waking can miss one probe
+
+type Probe = "ours" | "other" | "refused" | "timeout"; // a gone pid is checked before probing
 const STOP_WAIT_MS = 10_000;
 const POLL_MS = 100;
 
@@ -117,9 +122,10 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
       if (await waitUntil(async () => !(await heldBy(holder.instanceId)), stopWaitMs, signal)) {
         return { status: "stopped" };
       }
-      // The pid may have been reused since the wait began: kill only a process that still answers as this
-      // listener. Anything else means the listener is gone, so its lock is stale.
-      if (!(await isAlive(holder))) {
+      // The pid may have been reused since the wait began. Kill only a process that is still this listener
+      // (answers as it) or is hung (its port accepts but never answers); a refused or foreign answer means
+      // the listener is gone and the pid belongs to someone else.
+      if (!isRunning(holder.pid) || notOurs(await probe(holder))) {
         if (await heldBy(holder.instanceId)) await unlink(lockPath).catch(ifMissing(undefined));
         debug("lock.stop_gone", { pid: holder.pid });
         return { status: "stopped" };
@@ -162,20 +168,33 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
 }
 
 async function isAlive(listener: ListenerInfo): Promise<boolean> {
-  if (!isRunning(listener.pid)) return false;
+  return isRunning(listener.pid) && !notOurs(await probe(listener));
+}
+
+async function probe(listener: ListenerInfo): Promise<Probe> {
   for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
+    let response: Response;
     try {
-      const response = await fetch(`http://127.0.0.1:${listener.controlPort}/listener`, {
+      response = await fetch(`http://127.0.0.1:${listener.controlPort}/listener`, {
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       });
+    } catch (error) {
+      // Nothing listens on the port any more: whatever has the pid now isn't this listener.
+      if (isCode((error as { cause?: unknown }).cause, "ECONNREFUSED")) return "refused";
+      continue; // timed out or reset: maybe busy, try once more
+    }
+    try {
       const body = (await response.json()) as { instanceId?: unknown };
-      // A wrong id is a reused pid or port, which a retry can't change.
-      return response.ok && body.instanceId === listener.instanceId;
+      return response.ok && body.instanceId === listener.instanceId ? "ours" : "other";
     } catch {
-      // no answer: try once more before calling it dead
+      return "other"; // something else answers on that port
     }
   }
-  return false;
+  return "timeout";
+}
+
+function notOurs(result: Probe): boolean {
+  return result === "other" || result === "refused";
 }
 
 function isRunning(pid: number): boolean {

@@ -180,7 +180,76 @@ test("a holder whose pid now belongs to something else is never killed: its lock
   assert.equal((await lock.readState()).status, "stopped");
 });
 
-test("stopping a holder that already left is a clean stop", async (t) => {
+// A process that accepts connections on its port but never answers: a hung listener.
+async function hungListener(t: { after(fn: () => Promise<void> | void): void }) {
+  const child = spawn(process.execPath, [
+    "-e",
+    "const s = require('node:net').createServer(() => {}); s.listen(0, '127.0.0.1', () => console.log(s.address().port))",
+  ]);
+  const exited = once(child, "exit");
+  t.after(() => void child.kill("SIGKILL"));
+  const [line] = (await once(child.stdout, "data")) as [Buffer];
+  return { child, exited, port: Number(line.toString().trim()) };
+}
+
+test("a hung holder (port open, no answer) still counts as running: a plain claim is refused", async (t) => {
   const { lock } = await setUp(t);
-  assert.deepEqual(await lock.stopHolder(info("gone", 1), signal), { status: "stopped" });
+  const hung = await hungListener(t);
+  await lock.claim(info("hung", hung.port, hung.child.pid), TOKEN);
+  const second = await lock.claim(info("two", 1), OTHER_TOKEN);
+  assert.equal(second.ok, false);
+});
+
+test("a hung holder that ignores the stop request is killed after the wait", async (t) => {
+  const { lock } = await setUp(t, 300);
+  const hung = await hungListener(t);
+  const holder = info("hung", hung.port, hung.child.pid);
+  await lock.claim(holder, TOKEN);
+  assert.deepEqual(await lock.stopHolder(holder, signal), { status: "killed" });
+  await hung.exited;
+  assert.equal((await lock.readState()).status, "stopped");
+});
+
+test("a live pid whose control port refuses connections isn't a listener: the lock is stale", async (t) => {
+  const { lock } = await setUp(t);
+  const closed = await controlServer(t, "x");
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  t.after(() => void unrelated.kill("SIGKILL"));
+  const freed = createServer();
+  freed.listen(0, "127.0.0.1");
+  await once(freed, "listening");
+  const freedPort = (freed.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => freed.close(() => resolve())); // nothing listens there now
+  await lock.claim(info("old", freedPort, unrelated.pid), TOKEN);
+  assert.deepEqual(await lock.claim(info("new", closed.port), OTHER_TOKEN), { ok: true });
+});
+
+async function freedPort(): Promise<number> {
+  const server = createServer();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+test("stopping a holder whose pid is gone is a clean stop, and its lock is removed", async (t) => {
+  const { lock } = await setUp(t, 300);
+  const holder = info("gone", await freedPort(), await deadPid());
+  await lock.claim(holder, TOKEN);
+  assert.deepEqual(await lock.stopHolder(holder, signal), { status: "stopped" });
+  assert.equal((await lock.readState()).status, "stopped");
+});
+
+test("stopping a holder whose port now refuses connections never kills the live pid: the lock is stale", async (t) => {
+  const { lock } = await setUp(t, 300);
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  t.after(() => void unrelated.kill("SIGKILL"));
+  // Claimed while a control server answered for it; by stop time nothing listens on that port.
+  const control = await controlServer(t, "old");
+  await lock.claim(info("old", control.port, unrelated.pid), TOKEN);
+  const holder = info("old", await freedPort(), unrelated.pid);
+  assert.deepEqual(await lock.stopHolder(holder, signal), { status: "stopped" });
+  assert.equal(unrelated.exitCode, null, "still running");
+  assert.equal(unrelated.signalCode, null);
 });
