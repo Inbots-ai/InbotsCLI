@@ -1,0 +1,215 @@
+// inbots listen: receive every set-up agent's events until stopped. Core owns the whole order, and the
+// servers are injected (choice 2A, split as cli-lead settled):
+//   control server (loopback, OS-picked port) → claim the lock with that port → hook server on --port →
+//   finish interrupted writes → webhooks on → clean up every 2 min → wait →
+//   webhooks off where still ours → close hook server → close control server → release the lock.
+// The control server starts first because the lock records its port; the hook server binds the tunnel port
+// only once the lock is ours, so --force has stopped the old listener before the port is needed.
+import { randomBytes, randomUUID } from "node:crypto";
+import type { Agent } from "../../ports/agent.ts";
+import type { AgentInbox } from "../../ports/agent-inbox.ts";
+import type { DebugLog } from "../../ports/debug-log.ts";
+import type { InbotsApi } from "../../ports/inbots-api.ts";
+import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
+import type { SecretStore } from "../../ports/secret-store.ts";
+import { hookUrl } from "../listener-address.ts";
+import { readCliSignIn } from "../stored-cli-sign-in.ts";
+import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
+
+const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
+// Turning webhooks off runs after Ctrl-C has fired the run's signal, so it gets its own deadline.
+const SHUTDOWN_TIMEOUT_MS = 15_000;
+
+export type ListenPorts = {
+  api: Pick<InbotsApi, "getAgent" | "setAgentWebhook">;
+  secrets: Pick<SecretStore, "read">; // the CLI sign-in, never written
+  signingSecrets: Pick<SecretStore, "read">; // credentials.json, never written by the listener
+  inbox: Pick<
+    AgentInbox,
+    "loadAgents" | "loadAgent" | "queueEvent" | "finishInterruptedWrites" | "returnStuckEvents" | "deleteOldSeen"
+  >;
+  lock: ListenerLock;
+  debug: DebugLog;
+};
+
+export type ListenServers = {
+  // GET /listener answers { instanceId }; POST /listener/stop with the stop token calls onStop.
+  startControlServer(control: { instanceId: string; stopToken: string; onStop: () => void }): Promise<RunningServer & { port: number }>;
+  // POST /hooks/<agentId> calls onEvent and answers from its result.
+  startHookServer(
+    port: number,
+    onEvent: (event: ReceivedEvent) => Promise<ReceiveResult>,
+  ): Promise<({ ok: true } & RunningServer) | { ok: false; type: "port_in_use" }>;
+};
+
+export type RunningServer = { close(): Promise<void> };
+
+export type ListenRequest = {
+  url: string; // the public tunnel URL
+  port: number;
+  force: boolean;
+  servers: ListenServers;
+  onStarted?: (started: { listener: ListenerInfo; webhooks: WebhookChange[] }) => void;
+};
+
+// on/off: changed. skipped: at stop, the webhook already points elsewhere (another machine took the agent
+// over) or the agent is gone from Inbots, so it's left alone. failed: the call failed; reason says why.
+export type WebhookChange = { agent: Agent; result: "on" | "off" | "skipped" | "failed"; reason?: string };
+
+export type ListenResult =
+  | { ok: true; status: "stopped"; by: "signal" | "stop_request"; webhooks: WebhookChange[] }
+  | { ok: false; failure: ListenFailure };
+
+export type ListenFailure =
+  | { type: "not_signed_in" }
+  | { type: "sign_in_unreadable"; reason: string }
+  | { type: "already_running"; holder: ListenerInfo }
+  | { type: "port_in_use"; port: number };
+
+export async function listen(ports: ListenPorts, request: ListenRequest, signal: AbortSignal): Promise<ListenResult> {
+  const stored = await readCliSignIn(ports.secrets, signal);
+  if (stored.status === "not_signed_in") return { ok: false, failure: { type: "not_signed_in" } };
+  if (stored.status === "unreadable") return { ok: false, failure: { type: "sign_in_unreadable", reason: stored.reason } };
+  const { token } = stored.signIn;
+
+  const instanceId = randomUUID();
+  const stopToken = randomBytes(32).toString("hex");
+  let stopRequested!: () => void;
+  const stopRequest = new Promise<void>((resolve) => (stopRequested = resolve));
+
+  const control = await request.servers.startControlServer({ instanceId, stopToken, onStop: () => stopRequested() });
+  const listener: ListenerInfo = {
+    instanceId,
+    pid: process.pid,
+    port: request.port,
+    controlPort: control.port,
+    url: request.url,
+    startedAt: new Date().toISOString(),
+  };
+
+  let claim = await ports.lock.claim(listener, stopToken);
+  if (!claim.ok && request.force) {
+    ports.debug("listen.force", { pid: claim.holder.pid });
+    await ports.lock.stopHolder(claim.holder, signal);
+    claim = await ports.lock.claim(listener, stopToken);
+  }
+  if (!claim.ok) {
+    await control.close();
+    return { ok: false, failure: { type: "already_running", holder: claim.holder } };
+  }
+
+  // From here on the lock is ours: whatever happens, close both servers and release it.
+  let hooks: RunningServer | undefined;
+  let cleanUpTimer: ReturnType<typeof setInterval> | undefined;
+  try {
+    const eventSignal = new AbortController().signal; // events finish even while stopping
+    const started = await request.servers.startHookServer(request.port, (event) => receiveEvent(ports, event, eventSignal));
+    if (!started.ok) return { ok: false, failure: { type: "port_in_use", port: request.port } };
+    hooks = started;
+
+    const finished = await ports.inbox.finishInterruptedWrites(signal);
+    ports.debug("listen.started", { port: request.port, finished_writes: finished });
+
+    // Each call gets its own deadline rather than the run's signal: a Ctrl-C mid-way stops the loop between
+    // agents, and every webhook already on is then turned off again below, never left pointing here.
+    const webhooksOn: WebhookChange[] = [];
+    for (const agent of await ports.inbox.loadAgents(signal)) {
+      if (signal.aborted) break;
+      webhooksOn.push(await turnOn(agent, AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS)));
+    }
+    await recordFailures(webhooksOn, "on");
+    request.onStarted?.({ listener, webhooks: webhooksOn });
+
+    await cleanUp();
+    cleanUpTimer = setInterval(() => void cleanUp(), CLEAN_UP_EVERY_MS);
+
+    const by = await Promise.race([
+      stopRequest.then(() => "stop_request" as const),
+      aborted(signal).then(() => "signal" as const),
+    ]);
+    ports.debug("listen.stopping", { by });
+    clearInterval(cleanUpTimer);
+    cleanUpTimer = undefined;
+
+    const shutdown = AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS);
+    const webhooksOff: WebhookChange[] = [];
+    for (const agent of await agentsToTurnOff(webhooksOn, shutdown)) {
+      webhooksOff.push(await turnOff(agent, shutdown));
+    }
+    await recordFailures(webhooksOff, "off");
+    return { ok: true, status: "stopped", by, webhooks: webhooksOff };
+  } finally {
+    if (cleanUpTimer !== undefined) clearInterval(cleanUpTimer);
+    await hooks?.close();
+    await control.close();
+    await ports.lock.release(listener);
+  }
+
+  async function turnOn(agent: Agent, callSignal: AbortSignal): Promise<WebhookChange> {
+    const result = await ports.api.setAgentWebhook(token, agent.workspace, agent.id, hookUrl(request.url, agent.id), callSignal);
+    if (!result.ok) return { agent, result: "failed", reason: result.failure.reason };
+    if (result.data.status === "not_found") return { agent, result: "failed", reason: "the agent is no longer on Inbots" };
+    return { agent, result: "on" };
+  }
+
+  // Only where the webhook is still this listener's: stopping one machine must never cut off another that
+  // took the agent over. ponytail: get-then-set can race such a takeover; the server's onlyIfCurrent would
+  // close it (asked of tester-a).
+  async function turnOff(agent: Agent, stopSignal: AbortSignal): Promise<WebhookChange> {
+    try {
+      const live = await ports.api.getAgent(token, agent.workspace, agent.id, stopSignal);
+      if (!live.ok) return { agent, result: "failed", reason: live.failure.reason };
+      if (live.data.status === "not_found" || live.data.agent.webhookUrl !== hookUrl(request.url, agent.id)) {
+        return { agent, result: "skipped" };
+      }
+      const result = await ports.api.setAgentWebhook(token, agent.workspace, agent.id, null, stopSignal);
+      if (!result.ok) return { agent, result: "failed", reason: result.failure.reason };
+      return { agent, result: result.data.status === "not_found" ? "skipped" : "off" };
+    } catch (error) {
+      return { agent, result: "failed", reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // Agents set up while listening are included: setup turned their webhook on itself.
+  async function agentsToTurnOff(atStart: WebhookChange[], stopSignal: AbortSignal): Promise<Agent[]> {
+    try {
+      return await ports.inbox.loadAgents(stopSignal);
+    } catch (error) {
+      ports.debug("listen.reload_failed", { reason: error instanceof Error ? error.message : String(error) });
+      return atStart.map((change) => change.agent);
+    }
+  }
+
+  async function recordFailures(changes: WebhookChange[], turning: "on" | "off"): Promise<void> {
+    const failed = changes.filter((change) => change.result === "failed");
+    for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: change.agent.id, result: change.result });
+    if (failed.length === 0) return;
+    const names = failed.map((change) => `${change.agent.username} (${change.reason})`).join(", ");
+    await ports.lock.recordActivity({ lastError: `Couldn't turn the webhook ${turning} for ${names}` }).catch(() => undefined);
+  }
+
+  // Overlapping runs can't happen: a run that takes longer than the interval just delays the next.
+  let cleaning = false;
+  async function cleanUp(): Promise<void> {
+    if (cleaning) return;
+    cleaning = true;
+    try {
+      const now = new Date();
+      const returned = await ports.inbox.returnStuckEvents(now, signal);
+      const deleted = await ports.inbox.deleteOldSeen(now, signal);
+      ports.debug("listen.clean_up", { returned, deleted });
+    } catch (error) {
+      if (signal.aborted) return;
+      const reason = error instanceof Error ? error.message : String(error);
+      ports.debug("listen.clean_up_failed", { reason });
+      await ports.lock.recordActivity({ lastError: `Couldn't clean up the event queues: ${reason}` }).catch(() => undefined);
+    } finally {
+      cleaning = false;
+    }
+  }
+}
+
+function aborted(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+}
