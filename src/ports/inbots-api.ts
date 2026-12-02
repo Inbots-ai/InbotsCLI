@@ -12,8 +12,8 @@ export interface InbotsApi {
   // Never retried by anyone: once the request may have reached the server, a retry can only get a 409.
   createAgent(token: string, request: CreateAgentRequest, signal: AbortSignal): Promise<ApiResult<AgentCreation>>;
   // The server scopes agents by workspace, so each agent call names it; its name fills Agent.workspace.
-  // Archived agents are left out.
-  listAgents(token: string, workspace: AgentWorkspace, signal: AbortSignal): Promise<ApiResult<Agent[]>>;
+  // Archived agents included, marked, so setup can say "restore it first" rather than "not found".
+  listAgents(token: string, workspace: AgentWorkspace, signal: AbortSignal): Promise<ApiResult<ListedAgent[]>>;
   // Points the webhook at url and returns the agent's signing secret, which the server never changes.
   setWebhook(token: string, workspace: AgentWorkspace, agentId: string, url: string, signal: AbortSignal): Promise<ApiResult<WebhookSet>>;
   // Clears the webhook only while it still points at ifUrl; the server does the compare-and-set.
@@ -69,6 +69,9 @@ export type AgentCreation =
   | { status: "name_taken"; message: string }; // 409
 
 export type AgentWorkspace = Agent["workspace"];
+
+// archived: the server's archivedAt is set. Absent means live. Never saved in agent.json.
+export type ListedAgent = Agent & { archived?: boolean };
 
 // refused: a 400, for a bad URL or an archived agent; message is the server's, as is.
 export type WebhookSet = { status: "set"; secret: string } | { status: "not_found" } | { status: "refused"; message: string };

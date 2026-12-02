@@ -56,3 +56,10 @@ test("not signed in calls nothing; an API failure is returned as failed", async 
   const { run } = setUp({ listWorkspaces: WORKSPACES, listAgents: [{ ok: false, failure }] });
   assert.deepEqual(await run(), { status: "failed", failure });
 });
+
+test("archived agents are hidden, and rows never carry the archived flag", async () => {
+  const { run } = setUp({ listWorkspaces: WORKSPACES, listAgents: [{ ok: true, data: [{ ...BOT, archived: true }, { ...WRITER, archived: false }] }] });
+  const outcome = await run();
+  assert.ok(outcome.status === "listed");
+  assert.deepEqual(outcome.agents, [{ agent: WRITER, setUpHere: false }]);
+});

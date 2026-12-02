@@ -9,6 +9,7 @@ import type {
   AgentKeyRotation,
   AgentWorkspace,
   DeliveryMark,
+  ListedAgent,
   WebhookClear,
   WebhookSet,
   ApiFailure,
@@ -262,14 +263,15 @@ export function createHttpInbotsApi(options: {
       ),
 
     listAgents: (token, workspace, signal) =>
-      call<Agent[]>("listAgents", { token, headers: workspaceHeader(workspace.id), secrets: [token] }, signal, (reply) => {
+      call<ListedAgent[]>("listAgents", { token, headers: workspaceHeader(workspace.id), secrets: [token] }, signal, (reply) => {
         if (reply.status === 401) return signInInvalid(reply);
         if (!isSuccess(reply)) return rejectedOrMalformed("listAgents", reply);
         const parsed = AGENTS_BODY.safeParse(reply.body);
         if (!parsed.success) return malformed("listAgents", reply);
-        // ponytail: archived agents dropped here; a --archived flag can keep them when someone needs it.
-        const live = parsed.data.data.filter((agent) => agent.archivedAt == null);
-        return { ok: true, data: live.map((agent) => toAgent(agent, workspace)) };
+        return {
+          ok: true,
+          data: parsed.data.data.map((agent) => ({ ...toAgent(agent, workspace), archived: agent.archivedAt != null })),
+        };
       }),
 
     setWebhook: (token, workspace, agentId, url, signal) =>
