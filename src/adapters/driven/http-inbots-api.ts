@@ -273,10 +273,10 @@ export function createHttpInbotsApi(options: {
         return { ok: true, data: { status: "found", agent: toAgent(parsed.data.data, workspace) } };
       }),
 
-    getWebhookSecret: (token, workspaceId, agentId, signal) =>
+    getWebhookSecret: (token, workspace, agentId, signal) =>
       call<WebhookSecretLookup>(
         "getWebhookSecret",
-        { token, pathId: agentId, headers: workspaceHeader(workspaceId), secrets: [token] },
+        { token, pathId: agentId, headers: workspaceHeader(workspace.id), secrets: [token] },
         signal,
         (reply) => {
           if (reply.status === 401) return signInInvalid(reply);
@@ -289,10 +289,10 @@ export function createHttpInbotsApi(options: {
         },
       ),
 
-    setAgentWebhook: (token, workspaceId, agentId, url, signal) =>
+    setAgentWebhook: (token, workspace, agentId, url, signal) =>
       call<WebhookUpdate>(
         "setAgentWebhook",
-        { token, pathId: agentId, headers: workspaceHeader(workspaceId), json: { webhookUrl: url }, secrets: [token] },
+        { token, pathId: agentId, headers: workspaceHeader(workspace.id), json: { webhookUrl: url }, secrets: [token] },
         signal,
         (reply) => {
           if (reply.status === 401) return signInInvalid(reply);
@@ -302,11 +302,11 @@ export function createHttpInbotsApi(options: {
         },
       ),
 
-    issueAgentKey: (token, workspaceId, agentId, signal) =>
+    issueAgentKey: (token, workspace, agentId, signal) =>
       call<AgentKeyIssue>(
         "issueAgentKey",
         // The key arrives only in a 2xx, which is never a failure, so no reason can hold it.
-        { token, pathId: agentId, headers: workspaceHeader(workspaceId), secrets: [token], mayHaveTakenEffect: true },
+        { token, pathId: agentId, headers: workspaceHeader(workspace.id), secrets: [token], mayHaveTakenEffect: true },
         signal,
         (reply) => {
           if (reply.status === 401) return signInInvalid(reply);

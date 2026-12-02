@@ -73,9 +73,9 @@ export function fakeInbotsApi(script: InbotsApiScript = {}): FakeInbotsApi {
     createAgent: (_token, request, signal) => answer("createAgent", JSON.stringify(request), script.createAgent, signal),
     listAgents: (_token, workspace, signal) => answer("listAgents", workspace.id, script.listAgents, signal),
     getAgent: (_token, _workspace, agentId, signal) => answer("getAgent", agentId, script.getAgent, signal),
-    getWebhookSecret: (_token, _workspaceId, agentId, signal) => answer("getWebhookSecret", agentId, script.getWebhookSecret, signal),
-    setAgentWebhook: (_token, _workspaceId, agentId, url, signal) => answer("setAgentWebhook", `${agentId} ${url}`, script.setAgentWebhook, signal),
-    issueAgentKey: (_token, _workspaceId, agentId, signal) => answer("issueAgentKey", agentId, script.issueAgentKey, signal),
+    getWebhookSecret: (_token, _workspace, agentId, signal) => answer("getWebhookSecret", agentId, script.getWebhookSecret, signal),
+    setAgentWebhook: (_token, _workspace, agentId, url, signal) => answer("setAgentWebhook", `${agentId} ${url}`, script.setAgentWebhook, signal),
+    issueAgentKey: (_token, _workspace, agentId, signal) => answer("issueAgentKey", agentId, script.issueAgentKey, signal),
     markDelivered: (_agentKey, deliveryId, signal) => answer("markDelivered", deliveryId, script.markDelivered, signal),
   };
 }

@@ -11,14 +11,14 @@ export interface InbotsApi {
   listWorkspaces(token: string, signal: AbortSignal): Promise<ApiResult<Workspace[]>>;
   // Never retried by anyone: once the request may have reached the server, a retry can only get a 409.
   createAgent(token: string, request: CreateAgentRequest, signal: AbortSignal): Promise<ApiResult<AgentCreation>>;
-  // The server scopes agents by workspace, so each agent call names it. The name only fills Agent.workspace.
+  // The server scopes agents by workspace, so each agent call names it; its name fills Agent.workspace.
   listAgents(token: string, workspace: AgentWorkspace, signal: AbortSignal): Promise<ApiResult<Agent[]>>;
   getAgent(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentLookup>>;
-  getWebhookSecret(token: string, workspaceId: string, agentId: string, signal: AbortSignal): Promise<ApiResult<WebhookSecretLookup>>;
+  getWebhookSecret(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<WebhookSecretLookup>>;
   // url null turns the webhook off. Must never change the signing secret.
-  setAgentWebhook(token: string, workspaceId: string, agentId: string, url: string | null, signal: AbortSignal): Promise<ApiResult<WebhookUpdate>>;
+  setAgentWebhook(token: string, workspace: AgentWorkspace, agentId: string, url: string | null, signal: AbortSignal): Promise<ApiResult<WebhookUpdate>>;
   // Never retried, like createAgent: once sent, the old key may already be dead.
-  issueAgentKey(token: string, workspaceId: string, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentKeyIssue>>;
+  issueAgentKey(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentKeyIssue>>;
   // Carries the agent's own key, not the CLI token.
   markDelivered(agentKey: string, deliveryId: string, signal: AbortSignal): Promise<ApiResult<DeliveryMark>>;
 }
