@@ -29,6 +29,6 @@ test("running: the listener, its activity and each agent with its unread count",
 
 test("stopped: the last activity is still shown, and no agents is an empty list", async () => {
   const lock = fakeListenerLock();
-  lock.activity = { lastError: "boom" };
-  assert.deepEqual(await listenStatus({ inbox: fakeAgentInbox(), lock }, signal), { status: "stopped", activity: { lastError: "boom" }, agents: [] });
+  lock.activity = { lastError: { at: "2026-12-02T02:00:00.000Z", message: "boom" } };
+  assert.deepEqual(await listenStatus({ inbox: fakeAgentInbox(), lock }, signal), { status: "stopped", activity: { lastError: { at: "2026-12-02T02:00:00.000Z", message: "boom" } }, agents: [] });
 });

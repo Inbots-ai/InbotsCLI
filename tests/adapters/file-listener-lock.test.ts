@@ -121,11 +121,9 @@ test("activity is merged, kept across restarts, and read back with the state", a
   const { lock } = await setUp(t);
   assert.deepEqual(await lock.readState(), { status: "stopped", activity: {} });
   await lock.recordActivity({ lastEventAt: "2026-12-02T01:00:00.000Z" });
-  await lock.recordActivity({ lastError: "no signing secret for research-bot" });
-  assert.deepEqual(await lock.readState(), {
-    status: "stopped",
-    activity: { lastEventAt: "2026-12-02T01:00:00.000Z", lastError: "no signing secret for research-bot" },
-  });
+  const error = { at: "2026-12-02T01:01:00.000Z", message: "no signing secret for research-bot" };
+  await lock.recordActivity({ lastError: error });
+  assert.deepEqual(await lock.readState(), { status: "stopped", activity: { lastEventAt: "2026-12-02T01:00:00.000Z", lastError: error } });
 });
 
 test("20 activity records at once all land, with no temp file left behind", async (t) => {
@@ -135,6 +133,29 @@ test("20 activity records at once all land, with no temp file left behind", asyn
   assert.match(activity.lastEventAt ?? "", /^event \d+$/);
   const { readdir } = await import("node:fs/promises");
   assert.deepEqual(await readdir(dir), ["listener.json"]);
+});
+
+test("concurrent records never lose one another: a lastError survives 20 lastEventAt writes at once", async (t) => {
+  const { lock } = await setUp(t);
+  const error = { at: "2026-12-02T01:00:00.000Z", message: "bad signature" };
+  await Promise.all([
+    ...Array.from({ length: 10 }, (_, i) => lock.recordActivity({ lastEventAt: `event ${i}` })),
+    lock.recordActivity({ lastError: error }),
+    ...Array.from({ length: 10 }, (_, i) => lock.recordActivity({ lastEventAt: `event ${i + 10}` })),
+  ]);
+  const { activity } = await lock.readState();
+  assert.deepEqual(activity, { lastEventAt: "event 19", lastError: error }, "applied in order, nothing lost");
+});
+
+test("a failed activity write rejects, and the next one still lands", async (t) => {
+  const { lock, dir } = await setUp(t);
+  const { chmod } = await import("node:fs/promises");
+  await lock.recordActivity({ lastEventAt: "first" });
+  await chmod(dir, 0o500);
+  await assert.rejects(lock.recordActivity({ lastEventAt: "blocked" }));
+  await chmod(dir, 0o700);
+  await lock.recordActivity({ lastEventAt: "after" });
+  assert.equal((await lock.readState()).activity.lastEventAt, "after");
 });
 
 test("stopHolder asks over the control port with the lock's token, and the holder's release is a clean stop", async (t) => {
@@ -232,6 +253,19 @@ async function freedPort(): Promise<number> {
   await new Promise<void>((resolve) => server.close(() => resolve()));
   return port;
 }
+
+test("the probe asks 127.0.0.1 exactly: a control server bound only to ::1 isn't found, so its lock is stale", async (t) => {
+  const { lock } = await setUp(t);
+  const v6 = createServer((_request, response) => void response.end(JSON.stringify({ instanceId: "v6" })));
+  const listening = await new Promise<boolean>((resolve) => {
+    v6.once("error", () => resolve(false));
+    v6.listen(0, "::1", () => resolve(true));
+  });
+  if (!listening) return t.skip("no IPv6 loopback on this machine");
+  t.after(() => new Promise<void>((resolve) => v6.close(() => resolve())));
+  await lock.claim(info("v6", (v6.address() as AddressInfo).port), TOKEN);
+  assert.deepEqual(await lock.claim(info("next", 1), OTHER_TOKEN), { ok: true });
+});
 
 test("stopping a holder whose pid is gone is a clean stop, and its lock is removed", async (t) => {
   const { lock } = await setUp(t, 300);

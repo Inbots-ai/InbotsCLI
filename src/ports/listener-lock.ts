@@ -21,12 +21,16 @@ export type ListenerInfo = {
   instanceId: string;
   pid: number;
   port: number;
-  controlPort: number;
+  controlPort: number; // on 127.0.0.1 exactly: the lock probes and stops the listener there
   url: string;
   startedAt: string; // ISO 8601
 };
 
-export type ListenerActivity = { lastEventAt?: string; lastError?: string };
+// lastError keeps its time so status can show it next to lastEventAt: an error older than the last event
+// may already be over.
+export type ListenerActivity = { lastEventAt?: string; lastError?: ListenerError };
+
+export type ListenerError = { at: string; message: string }; // at: ISO 8601
 
 export type ClaimResult = { ok: true } | { ok: false; holder: ListenerInfo };
 
