@@ -1,9 +1,17 @@
 // The Inbots server over HTTPS. Every wire detail stops here: routes, snake_case, HTTP codes and the zod
 // checks against contract rev 4 (task-testing/tester-b/cli-auth/contract.md). Core sees only port types.
+// The agent and delivery routes follow the listen design page; the server may still rename them.
 import * as z from "zod/mini";
+import type { Agent } from "../../ports/agent.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type {
   AgentCreation,
+  AgentKeyIssue,
+  AgentLookup,
+  AgentWorkspace,
+  DeliveryMark,
+  WebhookSecretLookup,
+  WebhookUpdate,
   ApiFailure,
   ApiResult,
   CliTokenRevocation,
@@ -13,7 +21,8 @@ import type {
   Workspace,
 } from "../../ports/inbots-api.ts";
 
-type Route = { method: "GET" | "POST" | "DELETE"; path: `/api/${string}` };
+// ":id" in a path is filled from the call's pathId.
+type Route = { method: "GET" | "POST" | "PATCH" | "DELETE"; path: `/api/${string}` };
 
 const ROUTES = {
   startDeviceLogin: { method: "POST", path: "/api/cli/device" },
@@ -21,6 +30,12 @@ const ROUTES = {
   revokeCliToken: { method: "DELETE", path: "/api/cli/token" },
   listWorkspaces: { method: "GET", path: "/api/workspaces" },
   createAgent: { method: "POST", path: "/api/agents" },
+  listAgents: { method: "GET", path: "/api/agents" },
+  getAgent: { method: "GET", path: "/api/agents/:id" },
+  getWebhookSecret: { method: "GET", path: "/api/agents/:id/webhook-secret" },
+  setAgentWebhook: { method: "PATCH", path: "/api/agents/:id" },
+  issueAgentKey: { method: "POST", path: "/api/agents/:id/api-key" },
+  markDelivered: { method: "POST", path: "/api/deliveries/:id/delivered" },
 } as const satisfies Record<keyof InbotsApi, Route>; // tsc fails if a port method has no route
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
@@ -55,6 +70,12 @@ const AGENT_BODY = success(
   z.object({ id: z.string(), username: z.string(), description: z.nullable(z.string()), apiKey: z.string() }),
 );
 
+const SERVER_AGENT = z.object({ id: z.string(), username: z.string(), description: z.nullable(z.string()), webhookUrl: z.nullable(z.string()) });
+const AGENTS_BODY = success(z.array(SERVER_AGENT));
+const ONE_AGENT_BODY = success(SERVER_AGENT);
+const WEBHOOK_SECRET_BODY = success(z.object({ webhookSecret: z.nullable(z.string()) }));
+const API_KEY_BODY = success(z.object({ apiKey: z.string() }));
+
 // Errors that mean the request never left this machine. Anything else after fetch starts may have reached
 // the server, which matters for createAgent: the agent is committed before the answer is written.
 const NEVER_SENT_CODES = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"];
@@ -74,6 +95,7 @@ export function createHttpInbotsApi(options: {
     request: {
       json?: object;
       token?: string;
+      pathId?: string;
       headers?: Record<string, string>;
       secrets: string[]; // redacted from any reason
       mayHaveTakenEffect?: boolean; // createAgent: once sent, a lost answer is outcome_unknown, not unavailable
@@ -82,7 +104,8 @@ export function createHttpInbotsApi(options: {
     interpret: (reply: Reply) => ApiResult<T>,
   ): Promise<ApiResult<T>> {
     const route = ROUTES[name];
-    const url = new URL(route.path, options.baseUrl);
+    const path = request.pathId === undefined ? route.path : route.path.replace(":id", encodeURIComponent(request.pathId));
+    const url = new URL(path, options.baseUrl);
     const startedAt = performance.now();
     let status: number | undefined;
     let result: ApiResult<T>;
@@ -230,7 +253,91 @@ export function createHttpInbotsApi(options: {
           return { ok: true, data: { status: "created", agent: parsed.data.data } };
         },
       ),
+
+    listAgents: (token, workspace, signal) =>
+      call<Agent[]>("listAgents", { token, headers: workspaceHeader(workspace.id), secrets: [token] }, signal, (reply) => {
+        if (reply.status === 401) return signInInvalid(reply);
+        if (!isSuccess(reply)) return rejectedOrMalformed("listAgents", reply);
+        const parsed = AGENTS_BODY.safeParse(reply.body);
+        if (!parsed.success) return malformed("listAgents", reply);
+        return { ok: true, data: parsed.data.data.map((agent) => toAgent(agent, workspace)) };
+      }),
+
+    getAgent: (token, workspace, agentId, signal) =>
+      call<AgentLookup>("getAgent", { token, pathId: agentId, headers: workspaceHeader(workspace.id), secrets: [token] }, signal, (reply) => {
+        if (reply.status === 401) return signInInvalid(reply);
+        if (reply.status === 404) return { ok: true, data: { status: "not_found" } };
+        if (!isSuccess(reply)) return rejectedOrMalformed("getAgent", reply);
+        const parsed = ONE_AGENT_BODY.safeParse(reply.body);
+        if (!parsed.success) return malformed("getAgent", reply);
+        return { ok: true, data: { status: "found", agent: toAgent(parsed.data.data, workspace) } };
+      }),
+
+    getWebhookSecret: (token, workspaceId, agentId, signal) =>
+      call<WebhookSecretLookup>(
+        "getWebhookSecret",
+        { token, pathId: agentId, headers: workspaceHeader(workspaceId), secrets: [token] },
+        signal,
+        (reply) => {
+          if (reply.status === 401) return signInInvalid(reply);
+          if (reply.status === 404) return { ok: true, data: { status: "not_found" } };
+          if (!isSuccess(reply)) return rejectedOrMalformed("getWebhookSecret", reply);
+          const parsed = WEBHOOK_SECRET_BODY.safeParse(reply.body);
+          if (!parsed.success) return malformed("getWebhookSecret", reply);
+          const secret = parsed.data.data.webhookSecret;
+          return { ok: true, data: secret === null || secret === "" ? { status: "not_set" } : { status: "found", secret } };
+        },
+      ),
+
+    setAgentWebhook: (token, workspaceId, agentId, url, signal) =>
+      call<WebhookUpdate>(
+        "setAgentWebhook",
+        { token, pathId: agentId, headers: workspaceHeader(workspaceId), json: { webhookUrl: url }, secrets: [token] },
+        signal,
+        (reply) => {
+          if (reply.status === 401) return signInInvalid(reply);
+          if (reply.status === 404) return { ok: true, data: { status: "not_found" } };
+          if (!isSuccess(reply)) return rejectedOrMalformed("setAgentWebhook", reply);
+          return { ok: true, data: { status: "updated" } };
+        },
+      ),
+
+    issueAgentKey: (token, workspaceId, agentId, signal) =>
+      call<AgentKeyIssue>(
+        "issueAgentKey",
+        // The key arrives only in a 2xx, which is never a failure, so no reason can hold it.
+        { token, pathId: agentId, headers: workspaceHeader(workspaceId), secrets: [token], mayHaveTakenEffect: true },
+        signal,
+        (reply) => {
+          if (reply.status === 401) return signInInvalid(reply);
+          if (reply.status === 404) return { ok: true, data: { status: "not_found" } };
+          if (!isSuccess(reply)) return rejectedOrMalformed("issueAgentKey", reply);
+          const parsed = API_KEY_BODY.safeParse(reply.body);
+          if (!parsed.success) {
+            // A 2xx means the server acted: the old key is likely dead and the new one didn't arrive.
+            const { method, path } = ROUTES.issueAgentKey;
+            return failure("outcome_unknown", `${method} ${path} answered HTTP ${reply.status} with a body outside the contract`);
+          }
+          return { ok: true, data: { status: "issued", apiKey: parsed.data.data.apiKey } };
+        },
+      ),
+
+    markDelivered: (agentKey, deliveryId, signal) =>
+      call<DeliveryMark>("markDelivered", { token: agentKey, pathId: deliveryId, secrets: [agentKey] }, signal, (reply) => {
+        if (reply.status === 401) return { ok: true, data: { status: "key_rejected" } };
+        if (reply.status === 404) return { ok: true, data: { status: "not_found" } };
+        if (!isSuccess(reply)) return rejectedOrMalformed("markDelivered", reply);
+        return { ok: true, data: { status: "marked" } };
+      }),
   };
+}
+
+function workspaceHeader(workspaceId: string): Record<string, string> {
+  return { "Inbots-Workspace": workspaceId };
+}
+
+function toAgent(agent: z.infer<typeof SERVER_AGENT>, workspace: AgentWorkspace): Agent {
+  return { id: agent.id, username: agent.username, description: agent.description, workspace, webhookUrl: agent.webhookUrl };
 }
 
 function redact(reason: string, secrets: string[]): string {
