@@ -29,6 +29,12 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<A
     assert.deepEqual(await inbox.loadAgents(signal), [{ ...AGENT, description: "Reads papers" }]);
   });
 
+  it("loadAgent returns one saved agent, and undefined for one that isn't set up", async (inbox) => {
+    await inbox.saveAgent(AGENT, signal);
+    assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
+    assert.equal(await inbox.loadAgent(OTHER.id, signal), undefined);
+  });
+
   it("resaving an agent keeps its unread events", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.queueEvent(AGENT.id, "k1", "one", signal);

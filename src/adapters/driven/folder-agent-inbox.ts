@@ -47,6 +47,14 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       return agents;
     },
 
+    async loadAgent(agentId, signal) {
+      signal.throwIfAborted();
+      if (!SAFE_NAME.test(agentId)) return undefined;
+      const path = join(folder(agentId), "agent.json");
+      const text = await readFile(path, "utf8").catch(ifMissing(undefined));
+      return text === undefined ? undefined : parseAgent(text, path);
+    },
+
     async saveAgent(agent, signal) {
       signal.throwIfAborted();
       if (!SAFE_NAME.test(agent.id)) throw new Error(`agent id "${agent.id}" can't be used as a folder name`);

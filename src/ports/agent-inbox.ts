@@ -6,6 +6,8 @@ import type { Agent } from "./agent.ts";
 
 export interface AgentInbox {
   loadAgents(signal: AbortSignal): Promise<Agent[]>;
+  // One agent, without reading the others: a broken agent.json elsewhere must not stop this agent's events.
+  loadAgent(agentId: string, signal: AbortSignal): Promise<Agent | undefined>; // undefined: not set up here
   saveAgent(agent: Agent, signal: AbortSignal): Promise<void>; // creates the empty queue too; safe to repeat
   // key: SHA-256 of the body, computed by core so every store dedupes alike. Atomic per key.
   queueEvent(agentId: string, key: string, body: string, signal: AbortSignal): Promise<QueueEventResult>;

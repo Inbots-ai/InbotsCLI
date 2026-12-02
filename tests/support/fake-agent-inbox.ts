@@ -46,6 +46,10 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
       record("loadAgents", signal);
       return [...agents.values()];
     },
+    async loadAgent(agentId, signal) {
+      record("loadAgent", signal, agentId);
+      return agents.get(agentId);
+    },
     async saveAgent(agent, signal) {
       record("saveAgent", signal, agent.id);
       agents.set(agent.id, agent);
