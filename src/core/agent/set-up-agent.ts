@@ -34,7 +34,8 @@ export type SetUpAgentOutcome =
   | { status: "not_found" }
   | { status: "refused"; message: string } // a 400 from the server: an agent archived since the list, or a bad URL
   // The inbox or the signing secret couldn't be written. A rerun is safe; with the secret unsaved, the
-  // listener answers 401 to this agent's events, which the dashboard shows as failing at its URL.
+  // listener answers 500 (secret_missing) to this agent's events, so Inbots retries them and the dashboard
+  // shows them failing at its URL until setup runs again.
   | { status: "not_saved"; reason: string }
   // Only with newKey: the request may have reached the server, so the old key may be dead and the new one lost.
   | { status: "key_outcome_unknown"; agent: Agent }
