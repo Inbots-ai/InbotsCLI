@@ -88,6 +88,23 @@ test("a corrupt or wrong-shaped agent.json names its path", async () => {
   await assert.rejects(inbox.loadAgents(signal), /not an agent/);
 });
 
+test("a corrupt agent.json for one agent leaves loadAgent working for the others, and names its path for itself", async () => {
+  const { inbox, root } = await freshInbox();
+  const broken = { ...AGENT, id: "ag2" };
+  await inbox.saveAgent(AGENT, signal);
+  await inbox.saveAgent(broken, signal);
+  await writeFile(join(root, broken.id, "agent.json"), "{cut off");
+  assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
+  await assert.rejects(inbox.loadAgent(broken.id, signal), (error: Error) => error.message.includes(join(root, broken.id, "agent.json")));
+  await assert.rejects(inbox.loadAgents(signal), /couldn't read/);
+});
+
+test("loadAgent never reads outside the agents folder", async () => {
+  const { inbox } = await freshInbox();
+  await writeFile(join(parent, "agent.json"), JSON.stringify(AGENT));
+  for (const id of ["..", "../0", "a/b", ""]) assert.equal(await inbox.loadAgent(id, signal), undefined, id);
+});
+
 test("a missing agents folder means no agents, not an error", async () => {
   const { inbox } = await freshInbox();
   assert.deepEqual(await inbox.loadAgents(signal), []);
