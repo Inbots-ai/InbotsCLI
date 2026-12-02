@@ -32,6 +32,7 @@ export type SetUpAgentOutcome =
   | { status: "sign_in_unreadable"; reason: string }
   | { status: "workspace_not_found" }
   | { status: "not_found" }
+  | { status: "archived"; agent: Agent } // archived on the dashboard; restore it there first
   | { status: "refused"; message: string } // a 400 from the server: an agent archived since the list, or a bad URL
   // The inbox or the signing secret couldn't be written. A rerun is safe; with the secret unsaved, the
   // listener answers 500 (secret_missing) to this agent's events, so Inbots retries them and the dashboard

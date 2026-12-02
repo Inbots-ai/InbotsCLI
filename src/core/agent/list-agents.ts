@@ -44,7 +44,8 @@ export async function listAgents(ports: ListAgentsPorts, workspaceId: string, si
   return {
     status: "listed",
     workspace: found.workspace,
-    agents: listed.data.map((agent) => ({ agent, here: here(agent.id) })),
+    // ponytail: archived agents hidden; a --archived flag can show them when someone needs it.
+    agents: listed.data.flatMap(({ archived, ...agent }) => (archived ? [] : [{ agent, here: here(agent.id) }])),
     unreadable: local.unreadable,
   };
 }

@@ -110,7 +110,7 @@ test("one refused, missing or failing agent is recorded and skipped; the others 
     ]);
     t.stop();
   });
-  assert.match(t.lock.activity.lastError ?? "", /bot-a1 \(This agent is archived\.\).*bot-a2.*bot-a3/);
+  assert.match(t.lock.activity.lastError?.message ?? "", /bot-a1 \(This agent is archived\.\).*bot-a2.*bot-a3/);
   assert.equal(t.signingSecrets.secrets.size, 1, "only a4's secret is saved");
 });
 
@@ -121,7 +121,7 @@ test("a secret that can't be saved fails that agent loudly; the listener keeps r
     assert.deepEqual(started.webhooks.map((w) => [w.result, w.reason]), [["failed", "Can't write ~/.inbots/credentials.json (disk full)."]]);
     t.stop();
   });
-  assert.match(t.lock.activity.lastError ?? "", /disk full/);
+  assert.match(t.lock.activity.lastError?.message ?? "", /disk full/);
 });
 
 test("at stop, a webhook another machine took over (pointed_elsewhere) or a gone agent is skipped silently", async () => {
@@ -217,23 +217,58 @@ test("--force's stopHolder rejects (Ctrl-C during the wait): the control server 
   assert.equal(t.lock.holder, holder, "not ours, so not released");
 });
 
-test("Ctrl-C partway through turning webhooks on: the loop stops, every webhook already on is turned off, lock released", async () => {
+test("Ctrl-C while webhooks are being turned on: those calls finish, every one is turned off again, lock released", async () => {
   const t = setUp([agent("a1"), agent("a2"), agent("a3")], {
     setWebhook: [
       () => {
-        t.controller.abort(); // Ctrl-C while a1's call is in flight; the call has its own deadline and finishes
+        t.controller.abort(); // Ctrl-C while the calls are in flight; they have their own deadline and finish
         return { ok: true, data: { status: "set", secret: SECRET_1 } };
       },
+      set(SECRET_2),
+      set(SECRET_2),
     ],
-    clearWebhook: [cleared, { ok: true, data: { status: "pointed_elsewhere" } }, { ok: true, data: { status: "pointed_elsewhere" } }],
+    clearWebhook: [cleared, cleared, cleared],
   });
   const done = await t.run();
-  assert.deepEqual(t.api.calls.filter((c) => c.method === "setWebhook").map((c) => c.argument), [`a1 ${URL}/hooks/a1`], "a2 and a3 never turned on");
   assert.ok(done.ok);
   assert.equal(done.by, "signal");
-  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a1", "off"], ["a2", "skipped"], ["a3", "skipped"]]);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a1", "off"], ["a2", "off"], ["a3", "off"]]);
   assert.equal(t.lock.holder, undefined);
   assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
+});
+
+test("Ctrl-C before the agents load: no webhook is turned on", async () => {
+  const t = setUp([agent("a1")], { clearWebhook: [{ ok: true, data: { status: "pointed_elsewhere" } }] });
+  const loadAgents = t.inbox.loadAgents;
+  t.inbox.loadAgents = async (s) => {
+    const agents = await loadAgents(s);
+    t.controller.abort();
+    return agents;
+  };
+  const done = await t.run();
+  assert.deepEqual(t.api.calls.filter((c) => c.method === "setWebhook"), []);
+  assert.ok(done.ok);
+});
+
+test("webhook calls run at once: a slow agent doesn't hold up the others, at start or at stop", async () => {
+  // The first agent answers only once the second agent's call has been made: run one at a time, it fails.
+  const afterTheOther = <T,>(method: "setWebhook" | "clearWebhook", answer: T) => async () => {
+    for (let i = 0; i < 50 && t.api.calls.filter((c) => c.method === method).length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    if (t.api.calls.filter((c) => c.method === method).length < 2) {
+      return { ok: false as const, failure: { type: "unavailable" as const, reason: "ran one agent at a time" } };
+    }
+    return { ok: true as const, data: answer };
+  };
+  const t = setUp([agent("a1"), agent("a2")], {
+    setWebhook: [afterTheOther("setWebhook", { status: "set" as const, secret: SECRET_1 }), set(SECRET_2)],
+    clearWebhook: [afterTheOther("clearWebhook", { status: "cleared" as const }), cleared],
+  });
+  const done = await run(t, (started) => {
+    assert.deepEqual(started.webhooks.map((w) => [w.result, w.reason]), [["on", undefined], ["on", undefined]]);
+    t.stop();
+  });
+  assert.ok(done.ok);
+  assert.deepEqual(done.webhooks.map((w) => [w.result, w.reason]), [["off", undefined], ["off", undefined]]);
 });
 
 test("loadAgents throws at start: rejects, both servers closed, lock released", async () => {
@@ -267,7 +302,7 @@ test("a sign-in revoked before start: every agent fails with the reason, lastErr
       ["a1", "failed", "Your sign-in is no longer valid."],
       ["a2", "failed", "Your sign-in is no longer valid."],
     ]);
-    assert.match(t.lock.activity.lastError ?? "", /webhook on for bot-a1 \(Your sign-in is no longer valid\.\), bot-a2/);
+    assert.match(t.lock.activity.lastError?.message ?? "", /webhook on for bot-a1 \(Your sign-in is no longer valid\.\), bot-a2/);
     t.stop();
   });
   assert.equal(t.signingSecrets.secrets.size, 0);
@@ -279,14 +314,14 @@ test("an unreadable agent.json at start: that agent is failed at start and stop 
   const done = await run(t, (started) => {
     assert.deepEqual(started.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "on"]]);
     assert.match(started.webhooks[0]?.reason ?? "", /couldn't read \/fake\/\.inbots\/agents\/a2\/agent\.json \(not an agent\), so its webhook wasn't turned on; run inbots agent setup a2 --workspace <workspace id from the dashboard>$/);
-    assert.match(t.lock.activity.lastError ?? "", /webhook on for a2 \(couldn't read/);
+    assert.match(t.lock.activity.lastError?.message ?? "", /webhook on for a2 \(couldn't read/);
     t.stop();
   });
   assert.ok(done.ok);
   assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "off"]]);
   assert.match(done.webhooks[0]?.reason ?? "", /may still point here, so run inbots agent setup a2 --workspace <workspace id from the dashboard>, then run listen again$/);
   assert.deepEqual(t.api.calls.map((call) => call.argument), [`a1 ${URL}/hooks/a1`, `a1 ${URL}/hooks/a1`], "nothing is called for a2");
-  assert.match(t.lock.activity.lastError ?? "", /webhook off for a2/);
+  assert.match(t.lock.activity.lastError?.message ?? "", /webhook off for a2/);
 });
 
 test("an agent.json broken while running is still turned off at stop, from the copy read at start", async () => {

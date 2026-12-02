@@ -79,17 +79,26 @@ test("listAgents keeps the port's fields, fills workspace from the one asked abo
   await withApi({ "GET /api/agents": () => replies.shift() ?? ok([]) }, async (api) => {
     assert.deepEqual(await api.listAgents(TOKEN, WORKSPACE, signal()), {
       ok: true,
-      data: [AGENT, { ...AGENT, id: "a2", username: "writer", webhookUrl: "https://x/hooks/a2" }],
+      data: [
+        { ...AGENT, archived: false },
+        { ...AGENT, id: "a2", username: "writer", webhookUrl: "https://x/hooks/a2", archived: false },
+      ],
     });
     const bad = await api.listAgents(TOKEN, WORKSPACE, signal());
     assert.equal(!bad.ok && bad.failure.type, "malformed");
   });
 });
 
-test("listAgents leaves out archived agents", async () => {
+test("listAgents marks archived agents rather than dropping them", async () => {
   const archived = { ...SERVER_AGENT, id: "a2", archivedAt: "2026-12-01T10:00:00Z" };
   await withApi({ "GET /api/agents": () => ok([{ ...SERVER_AGENT, archivedAt: null }, archived]) }, async (api) => {
-    assert.deepEqual(await api.listAgents(TOKEN, WORKSPACE, signal()), { ok: true, data: [AGENT] });
+    assert.deepEqual(await api.listAgents(TOKEN, WORKSPACE, signal()), {
+      ok: true,
+      data: [
+        { ...AGENT, archived: false },
+        { ...AGENT, id: "a2", archived: true },
+      ],
+    });
   });
 });
 

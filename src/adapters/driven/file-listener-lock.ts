@@ -14,6 +14,9 @@ import type { ListenerActivity, ListenerInfo, ListenerLock } from "../../ports/l
 
 const FOLDER_MODE = 0o700;
 const FILE_MODE = 0o600;
+// The control server binds exactly this (ListenerInfo.controlPort): not ::1 or "localhost", which may
+// resolve elsewhere and make a live listener look stale.
+const CONTROL_HOST = "127.0.0.1";
 const PROBE_TIMEOUT_MS = 1000;
 const PROBE_ATTEMPTS = 2; // a busy event loop or a laptop waking can miss one probe
 
@@ -28,6 +31,7 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
   const stopWaitMs = options.stopWaitMs ?? STOP_WAIT_MS;
   const lockPath = join(dir, "listener.lock");
   const activityPath = join(dir, "listener.json");
+  let activityWrites: Promise<void> = Promise.resolve();
 
   async function readLock(): Promise<LockFile | "missing" | "unreadable"> {
     let text: string;
@@ -98,19 +102,26 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
       return { status: "stopped", activity };
     },
 
-    async recordActivity(update) {
-      await mkdir(dir, { recursive: true, mode: FOLDER_MODE });
-      const merged = { ...(await readActivity()), ...update };
-      const temporary = `${activityPath}.${randomBytes(4).toString("hex")}.tmp`; // events arrive at once
-      await writeFile(temporary, JSON.stringify(merged), { mode: FILE_MODE });
-      await rename(temporary, activityPath);
+    // Read, merge and rename in turn: events arrive at once, and two merges from the same old file would
+    // lose one update (a lastError overwritten by another event's lastEventAt). ponytail: one promise chain,
+    // enough while one listener process is the only writer.
+    recordActivity(update) {
+      const write = activityWrites.then(async () => {
+        await mkdir(dir, { recursive: true, mode: FOLDER_MODE });
+        const merged = { ...(await readActivity()), ...update };
+        const temporary = `${activityPath}.${randomBytes(4).toString("hex")}.tmp`;
+        await writeFile(temporary, JSON.stringify(merged), { mode: FILE_MODE });
+        await rename(temporary, activityPath);
+      });
+      activityWrites = write.catch(() => undefined); // one failed write must not block the next
+      return write;
     },
 
     async stopHolder(holder, signal) {
       const lock = await readLock();
       if (typeof lock !== "object" || lock.listener.instanceId !== holder.instanceId) return { status: "stopped" };
       // A clean stop turns the holder's webhooks off; a kill can't, so it's only the fallback.
-      const asked = await fetch(`http://127.0.0.1:${holder.controlPort}/listener/stop`, {
+      const asked = await fetch(`http://${CONTROL_HOST}:${holder.controlPort}/listener/stop`, {
         method: "POST",
         headers: { "inbots-stop-token": lock.stopToken },
         signal: AbortSignal.any([signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]),
@@ -146,10 +157,12 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
     const text = await readFile(activityPath, "utf8").catch(ifMissing(undefined));
     if (text === undefined) return {};
     try {
-      const { lastEventAt, lastError } = JSON.parse(text) as ListenerActivity;
+      const { lastEventAt, lastError } = JSON.parse(text) as { lastEventAt?: unknown; lastError?: { at?: unknown; message?: unknown } };
       return {
         ...(typeof lastEventAt === "string" ? { lastEventAt } : {}),
-        ...(typeof lastError === "string" ? { lastError } : {}),
+        ...(typeof lastError?.at === "string" && typeof lastError.message === "string"
+          ? { lastError: { at: lastError.at, message: lastError.message } }
+          : {}),
       };
     } catch {
       return {};
@@ -175,7 +188,7 @@ async function probe(listener: ListenerInfo): Promise<Probe> {
   for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
     let response: Response;
     try {
-      response = await fetch(`http://127.0.0.1:${listener.controlPort}/listener`, {
+      response = await fetch(`http://${CONTROL_HOST}:${listener.controlPort}/listener`, {
         signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       });
     } catch (error) {

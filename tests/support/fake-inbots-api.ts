@@ -1,6 +1,5 @@
 // Takes http-inbots-api's place in core tests: each method answers from its own script, in order, and
 // every call is recorded so a test can assert what happened. No socket.
-import type { Agent } from "../../src/ports/agent.ts";
 import type {
   AgentCreation,
   AgentKeyRotation,
@@ -12,6 +11,7 @@ import type {
   DeviceLogin,
   DeviceLoginPoll,
   InbotsApi,
+  ListedAgent,
   Workspace,
 } from "../../src/ports/inbots-api.ts";
 
@@ -24,7 +24,7 @@ export type InbotsApiScript = {
   revokeCliToken?: ScriptedAnswer<CliTokenRevocation>[];
   listWorkspaces?: ScriptedAnswer<Workspace[]>[];
   createAgent?: ScriptedAnswer<AgentCreation>[];
-  listAgents?: ScriptedAnswer<Agent[]>[];
+  listAgents?: ScriptedAnswer<ListedAgent[]>[];
   setWebhook?: ScriptedAnswer<WebhookSet>[];
   clearWebhook?: ScriptedAnswer<WebhookClear>[];
   rotateAgentKey?: ScriptedAnswer<AgentKeyRotation>[];

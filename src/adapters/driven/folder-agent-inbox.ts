@@ -11,6 +11,9 @@ import type { AgentInbox, QueueEventResult, TakenEvent, UnreadableAgent } from "
 import type { DebugLog } from "../../ports/debug-log.ts";
 
 const STUCK_AFTER_MS = 10 * 60 * 1000;
+// A setup in another process may be writing its agent.json temp right now; one this old is a crash's.
+const AGENT_TEMP_STALE_MS = 60 * 1000;
+const AGENT_TEMP = /^agent\.json\.[0-9a-f]+\.tmp$/;
 const SEEN_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 const FOLDER_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -66,8 +69,13 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       for (const sub of FOLDERS) await mkdir(folder(agent.id, sub), { recursive: true, mode: FOLDER_MODE });
       // Beside agent.json, not in tmp/: tmp/ is for events, and finishInterruptedWrites empties it.
       const temporary = join(folder(agent.id), `agent.json.${randomBytes(4).toString("hex")}.tmp`);
-      await writeFile(temporary, JSON.stringify(agent, null, 2), { mode: FILE_MODE });
-      await rename(temporary, join(folder(agent.id), "agent.json"));
+      try {
+        await writeFile(temporary, JSON.stringify(agent, null, 2), { mode: FILE_MODE });
+        await rename(temporary, join(folder(agent.id), "agent.json"));
+      } catch (error) {
+        await unlink(temporary).catch(() => undefined); // the write's own error is the one to report
+        throw error;
+      }
       debug("inbox.save_agent", { agent: agent.id });
     },
 
@@ -92,7 +100,11 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
     async finishInterruptedWrites(signal) {
       signal.throwIfAborted();
       let finished = 0;
+      const staleAgentTemp = Date.now() - AGENT_TEMP_STALE_MS;
       for (const id of await agentIds()) {
+        for (const name of await olderThan(folder(id), staleAgentTemp)) {
+          if (AGENT_TEMP.test(name)) await unlink(join(folder(id), name)).catch(ifMissing(undefined));
+        }
         for (const name of await names(folder(id, "tmp"))) {
           const key = name.slice(name.indexOf(".") + 1);
           const temporary = join(folder(id, "tmp"), name);

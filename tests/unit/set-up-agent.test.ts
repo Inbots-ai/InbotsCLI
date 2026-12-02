@@ -170,3 +170,19 @@ test("a lock that can't be read fails loudly rather than skipping the webhook", 
   lock.fail.readState = new Error("couldn't read ~/.inbots/listener.lock (EACCES)");
   await assert.rejects(run(), { message: "couldn't read ~/.inbots/listener.lock (EACCES)" });
 });
+
+test("an archived agent is archived, and nothing is saved or called after the list", async () => {
+  const { api, inbox, signingSecrets, run } = setUp(
+    { listWorkspaces: FOUND.listWorkspaces, listAgents: [{ ok: true, data: [{ ...BOT, archived: true }] }] },
+    { listener: LISTENER },
+  );
+  assert.deepEqual(await run({ newKey: true }), { status: "archived", agent: BOT });
+  assert.equal(inbox.calls.length + signingSecrets.calls.length, 0);
+  assert.deepEqual(api.calls.map((call) => call.method), ["listWorkspaces", "listAgents"]);
+});
+
+test("the agent saved to agent.json never carries the server's archived flag", async () => {
+  const { inbox, run } = setUp({ listWorkspaces: FOUND.listWorkspaces, listAgents: [{ ok: true, data: [{ ...BOT, archived: false }] }] });
+  await run();
+  assert.deepEqual(inbox.agents.get("a1"), BOT);
+});
