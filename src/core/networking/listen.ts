@@ -1,7 +1,7 @@
 // inbots listen: receive every set-up agent's events until stopped. Core owns the whole order, and the
 // servers are injected (choice 2A, split as cli-lead settled):
-//   control server (loopback, OS-picked port) → claim the lock with that port → hook server on --port →
-//   finish interrupted writes → webhooks on → clean up every 2 min → wait →
+//   control server (loopback, OS-picked port) → claim the lock with that port → finish interrupted writes →
+//   hook server on --port → webhooks on → clean up every 2 min → wait →
 //   webhooks off where still ours → close hook server → close control server → release the lock.
 // The control server starts first because the lock records its port; the hook server binds the tunnel port
 // only once the lock is ours, so --force has stopped the old listener before the port is needed.
@@ -92,27 +92,29 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     startedAt: new Date().toISOString(),
   };
 
-  let claim = await ports.lock.claim(listener, stopToken);
-  if (!claim.ok && request.force) {
-    ports.debug("listen.force", { pid: claim.holder.pid });
-    await ports.lock.stopHolder(claim.holder, signal);
-    claim = await ports.lock.claim(listener, stopToken);
-  }
-  if (!claim.ok) {
-    await control.close();
-    return { ok: false, failure: { type: "already_running", holder: claim.holder } };
-  }
-
-  // From here on the lock is ours: whatever happens, close both servers and release it.
+  // From here on, whatever happens (a throw, Ctrl-C during --force's wait), close both servers, and release
+  // the lock if it became ours.
+  let claimed = false;
   let hooks: RunningServer | undefined;
   let cleanUpTimer: ReturnType<typeof setInterval> | undefined;
   try {
+    let claim = await ports.lock.claim(listener, stopToken);
+    if (!claim.ok && request.force) {
+      ports.debug("listen.force", { pid: claim.holder.pid });
+      await ports.lock.stopHolder(claim.holder, signal);
+      claim = await ports.lock.claim(listener, stopToken);
+    }
+    if (!claim.ok) return { ok: false, failure: { type: "already_running", holder: claim.holder } };
+    claimed = true;
+
+    // Before the hook server: after a crash, old webhooks may still point here, and events arriving at once
+    // would race the scan of tmp/.
+    const finished = await ports.inbox.finishInterruptedWrites(signal);
+
     const eventSignal = new AbortController().signal; // events finish even while stopping
     const started = await request.servers.startHookServer(request.port, (event) => receiveEvent(ports, event, eventSignal));
     if (!started.ok) return { ok: false, failure: { type: "port_in_use", port: request.port } };
     hooks = started;
-
-    const finished = await ports.inbox.finishInterruptedWrites(signal);
     ports.debug("listen.started", { port: request.port, finished_writes: finished });
 
     // Each call gets its own deadline rather than the run's signal: a Ctrl-C mid-way stops the loop between
@@ -147,7 +149,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     if (cleanUpTimer !== undefined) clearInterval(cleanUpTimer);
     await hooks?.close();
     await control.close();
-    await ports.lock.release(listener);
+    if (claimed) await ports.lock.release(listener);
   }
 
   // One agent's failure is recorded and the others go on; its events keep failing visibly on Inbots.

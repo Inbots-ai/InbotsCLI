@@ -188,6 +188,53 @@ test("the hook port in use: port_in_use, the lock released and nothing turned on
   assert.equal(t.lock.holder, undefined);
 });
 
+test("finishInterruptedWrites runs before the hook server starts, so no event races the tmp/ scan", async () => {
+  const t = setUp([], {});
+  const finish = t.inbox.finishInterruptedWrites;
+  t.inbox.finishInterruptedWrites = async (s) => {
+    t.order.push("finish writes");
+    return finish(s);
+  };
+  await run(t, () => t.stop());
+  assert.deepEqual(t.order.slice(0, 3), ["control up", "finish writes", "hooks up 7777"]);
+});
+
+test("claim throws: the control server is closed, nothing is released, and the error propagates", async () => {
+  const t = setUp([agent("a1")], {});
+  t.lock.fail.claim = new Error("Can't write ~/.inbots/listener.lock (disk full).");
+  await assert.rejects(t.run(), { message: /disk full/ });
+  assert.deepEqual(t.order, ["control up", "control down"]);
+  assert.ok(!t.lock.calls.includes("release"));
+});
+
+test("--force's stopHolder rejects (Ctrl-C during the wait): the control server is closed", async () => {
+  const holder: ListenerInfo = { instanceId: "old", pid: 1, port: 7777, controlPort: 40000, url: URL, startedAt: "2026-12-02T00:00:00.000Z" };
+  const t = setUp([], {}, { holder });
+  t.lock.stopAnswer = new DOMException("This operation was aborted", "AbortError"); // Ctrl-C mid-wait
+  await assert.rejects(t.run({ force: true }), { name: "AbortError" });
+  assert.deepEqual(t.order, ["control up", "control down"]);
+  assert.equal(t.lock.holder, holder, "not ours, so not released");
+});
+
+test("Ctrl-C partway through turning webhooks on: the loop stops, every webhook already on is turned off, lock released", async () => {
+  const t = setUp([agent("a1"), agent("a2"), agent("a3")], {
+    setWebhook: [
+      () => {
+        t.controller.abort(); // Ctrl-C while a1's call is in flight; the call has its own deadline and finishes
+        return { ok: true, data: { status: "set", secret: SECRET_1 } };
+      },
+    ],
+    clearWebhook: [cleared, { ok: true, data: { status: "pointed_elsewhere" } }, { ok: true, data: { status: "pointed_elsewhere" } }],
+  });
+  const done = await t.run();
+  assert.deepEqual(t.api.calls.filter((c) => c.method === "setWebhook").map((c) => c.argument), [`a1 ${URL}/hooks/a1`], "a2 and a3 never turned on");
+  assert.ok(done.ok);
+  assert.equal(done.by, "signal");
+  assert.deepEqual(done.webhooks.map((w) => [w.agent.id, w.result]), [["a1", "off"], ["a2", "skipped"], ["a3", "skipped"]]);
+  assert.equal(t.lock.holder, undefined);
+  assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
+});
+
 test("not signed in: nothing starts", async () => {
   const t = setUp([agent("a1")], {}, { signedIn: false });
   assert.deepEqual(await t.run(), { ok: false, failure: { type: "not_signed_in" } });
