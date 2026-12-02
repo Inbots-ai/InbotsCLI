@@ -18,15 +18,50 @@ export const AGENT: Agent = {
 };
 const OTHER: Agent = { ...AGENT, id: "ag2", username: "writer" };
 
-/** makeInbox returns a fresh, empty inbox for every test. */
-export function agentInboxContract(storeName: string, makeInbox: () => Promise<AgentInbox>): void {
-  const it = (name: string, body: (inbox: AgentInbox) => Promise<void>) =>
-    test(`${storeName}: ${name}`, async () => body(await makeInbox()));
+/** makeInbox returns a fresh, empty inbox for every test, and a way to corrupt one saved agent's record. */
+export type ContractInbox = { inbox: AgentInbox; breakAgent: (agentId: string) => Promise<void> };
+
+export function agentInboxContract(storeName: string, makeInbox: () => Promise<ContractInbox>): void {
+  const it = (name: string, body: (inbox: AgentInbox, breakAgent: ContractInbox["breakAgent"]) => Promise<void>) =>
+    test(`${storeName}: ${name}`, async () => {
+      const made = await makeInbox();
+      await body(made.inbox, made.breakAgent);
+    });
 
   it("loadAgents returns what saveAgent saved, once, with the latest fields", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.saveAgent({ ...AGENT, description: "Reads papers" }, signal);
-    assert.deepEqual(await inbox.loadAgents(signal), [{ ...AGENT, description: "Reads papers" }]);
+    assert.deepEqual(await inbox.loadAgents(signal), { agents: [{ ...AGENT, description: "Reads papers" }], unreadable: [] });
+  });
+
+  it("an unreadable agent is listed apart with its id, path and reason; the others still load", async (inbox, breakAgent) => {
+    await inbox.saveAgent(AGENT, signal);
+    await inbox.saveAgent(OTHER, signal);
+    await breakAgent(OTHER.id);
+    const loaded = await inbox.loadAgents(signal);
+    assert.deepEqual(loaded.agents, [AGENT]);
+    assert.equal(loaded.unreadable.length, 1);
+    const [broken] = loaded.unreadable;
+    assert.equal(broken?.id, OTHER.id);
+    assert.match(broken?.path ?? "", new RegExp(`${OTHER.id}.agent\\.json$`));
+    assert.ok(broken?.reason, "a reason");
+    assert.ok(!broken?.reason.includes(broken.path), "the reason doesn't repeat the path");
+  });
+
+  it("loadAgent of an unreadable agent throws naming its path; the others still load", async (inbox, breakAgent) => {
+    await inbox.saveAgent(AGENT, signal);
+    await inbox.saveAgent(OTHER, signal);
+    await breakAgent(OTHER.id);
+    const [broken] = (await inbox.loadAgents(signal)).unreadable;
+    await assert.rejects(inbox.loadAgent(OTHER.id, signal), (error: Error) => error.message.includes(broken?.path ?? "?"));
+    assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
+  });
+
+  it("saving an unreadable agent again makes it readable", async (inbox, breakAgent) => {
+    await inbox.saveAgent(AGENT, signal);
+    await breakAgent(AGENT.id);
+    await inbox.saveAgent(AGENT, signal);
+    assert.deepEqual(await inbox.loadAgents(signal), { agents: [AGENT], unreadable: [] });
   });
 
   it("loadAgent returns one saved agent, and undefined for one that isn't set up", async (inbox) => {

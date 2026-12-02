@@ -35,10 +35,20 @@ test("listed: every agent of the workspace by name, each marked set up here or n
     status: "listed",
     workspace: WORKSPACE,
     agents: [
-      { agent: BOT, setUpHere: false },
-      { agent: WRITER, setUpHere: true },
+      { agent: BOT, here: "not_set_up" },
+      { agent: WRITER, here: "set_up" },
     ],
+    unreadable: [],
   });
+});
+
+test("an agent whose agent.json can't be read is marked unreadable, and listed with its path and reason", async () => {
+  const { inbox, run } = setUp({ listWorkspaces: WORKSPACES, listAgents: [{ ok: true, data: [BOT, WRITER] }] }, [BOT, WRITER]);
+  inbox.breakAgent(WRITER.id, "Unexpected end of JSON input");
+  const outcome = await run();
+  assert.ok(outcome.status === "listed");
+  assert.deepEqual(outcome.agents.map((row) => row.here), ["set_up", "unreadable"]);
+  assert.deepEqual(outcome.unreadable, [{ id: WRITER.id, path: `/fake/.inbots/agents/${WRITER.id}/agent.json`, reason: "Unexpected end of JSON input" }]);
 });
 
 test("a workspace the user isn't in is workspace_not_found, before any agent call", async () => {
@@ -61,5 +71,5 @@ test("archived agents are hidden, and rows never carry the archived flag", async
   const { run } = setUp({ listWorkspaces: WORKSPACES, listAgents: [{ ok: true, data: [{ ...BOT, archived: true }, { ...WRITER, archived: false }] }] });
   const outcome = await run();
   assert.ok(outcome.status === "listed");
-  assert.deepEqual(outcome.agents, [{ agent: WRITER, setUpHere: false }]);
+  assert.deepEqual(outcome.agents, [{ agent: WRITER, here: "not_set_up" }]);
 });

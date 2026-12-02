@@ -5,7 +5,8 @@
 import type { Agent } from "./agent.ts";
 
 export interface AgentInbox {
-  loadAgents(signal: AbortSignal): Promise<Agent[]>;
+  // A broken agent.json is listed in unreadable, never thrown, so one bad file can't hide the other agents.
+  loadAgents(signal: AbortSignal): Promise<LoadedAgents>;
   // One agent, without reading the others: a broken agent.json elsewhere must not stop this agent's events.
   loadAgent(agentId: string, signal: AbortSignal): Promise<Agent | undefined>; // undefined: not set up here
   saveAgent(agent: Agent, signal: AbortSignal): Promise<void>; // creates the empty queue too; safe to repeat
@@ -19,6 +20,11 @@ export interface AgentInbox {
   finishEvent(event: TakenEvent, signal: AbortSignal): Promise<void>; // deletes it from taken; gone already is fine
   countUnread(agentId: string, signal: AbortSignal): Promise<number>;
 }
+
+export type LoadedAgents = { agents: Agent[]; unreadable: UnreadableAgent[] };
+
+// path: the file to fix, for the message. reason: why it couldn't be read, without the path.
+export type UnreadableAgent = { id: string; path: string; reason: string };
 
 export type QueueEventResult = { status: "queued" } | { status: "duplicate" } | { status: "unknown_agent" };
 

@@ -4,7 +4,7 @@
 // returnStuckEvents and deleteOldSeen compare with the `now` passed in: pass Date.now() + an age, or use
 // mock.timers. A fixed past `now` makes everything look new.
 import type { Agent } from "../../src/ports/agent.ts";
-import type { AgentInbox, TakenEvent } from "../../src/ports/agent-inbox.ts";
+import type { AgentInbox, TakenEvent, UnreadableAgent } from "../../src/ports/agent-inbox.ts";
 
 const STUCK_AFTER_MS = 10 * 60 * 1000;
 const SEEN_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -15,6 +15,10 @@ export type FakeAgentInbox = AgentInbox & {
   queues: Map<string, { id: string; body: string }[]>;
   taken: Map<string, { event: TakenEvent; takenAt: number }>;
   seen: Map<string, number>; // `${agentId}/${key}` → when first queued
+  /** Agents whose agent.json is "broken": listed as unreadable by loadAgents, thrown by loadAgent. */
+  unreadable: Map<string, UnreadableAgent>;
+  /** Breaks one agent's file, as a corrupt agent.json would; its queue stays. */
+  breakAgent(agentId: string, reason?: string): void;
   /** Set to make every later call of that method throw this error. */
   fail: Partial<Record<keyof AgentInbox, Error>>;
 };
@@ -26,6 +30,7 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
   const taken: FakeAgentInbox["taken"] = new Map();
   const seen: FakeAgentInbox["seen"] = new Map();
   const fail: FakeAgentInbox["fail"] = {};
+  const unreadable: FakeAgentInbox["unreadable"] = new Map();
   let nextId = 0;
 
   function record(method: keyof AgentInbox, signal: AbortSignal, agentId?: string): void {
@@ -42,16 +47,24 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
     taken,
     seen,
     fail,
+    unreadable,
+    breakAgent(agentId, reason = "not an agent") {
+      agents.delete(agentId);
+      unreadable.set(agentId, { id: agentId, path: `/fake/.inbots/agents/${agentId}/agent.json`, reason });
+    },
     async loadAgents(signal) {
       record("loadAgents", signal);
-      return [...agents.values()];
+      return { agents: [...agents.values()], unreadable: [...unreadable.values()] };
     },
     async loadAgent(agentId, signal) {
       record("loadAgent", signal, agentId);
+      const broken = unreadable.get(agentId);
+      if (broken) throw new Error(`couldn't read ${broken.path} (${broken.reason}); run inbots agent setup again`);
       return agents.get(agentId);
     },
     async saveAgent(agent, signal) {
       record("saveAgent", signal, agent.id);
+      unreadable.delete(agent.id);
       agents.set(agent.id, agent);
       if (!queues.has(agent.id)) queues.set(agent.id, []);
     },

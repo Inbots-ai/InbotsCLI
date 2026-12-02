@@ -7,7 +7,7 @@
 // only once the lock is ours, so --force has stopped the old listener before the port is needed.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Agent } from "../../ports/agent.ts";
-import type { AgentInbox } from "../../ports/agent-inbox.ts";
+import type { AgentInbox, LoadedAgents, UnreadableAgent } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
@@ -60,7 +60,10 @@ export type ListenRequest = {
 // on/off: changed. skipped: at stop, the webhook already points elsewhere (another machine took the agent
 // over) or the agent is gone from Inbots, so it's left alone. failed: the call failed, the server refused
 // it (an archived agent, a bad URL), or the secret couldn't be saved; reason says why.
-export type WebhookChange = { agent: Agent; result: "on" | "off" | "skipped" | "failed"; reason?: string };
+// An agent whose agent.json can't be read is always failed: without the file there's no workspace to call with.
+export type WebhookChange =
+  | { agent: Agent; result: "on" | "off" | "skipped" | "failed"; reason?: string }
+  | { unreadable: UnreadableAgent; result: "failed"; reason: string };
 
 export type ListenResult =
   | { ok: true; status: "stopped"; by: "signal" | "stop_request"; webhooks: WebhookChange[] }
@@ -122,9 +125,18 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
 
     // Not the run's signal: a Ctrl-C meanwhile lets the calls finish, and every webhook turned on is then
     // turned off again below, never left pointing here.
-    const agents = await ports.inbox.loadAgents(signal);
+    const atStart = await ports.inbox.loadAgents(signal);
     const startDeadline = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
-    const webhooksOn = signal.aborted ? [] : await Promise.all(agents.map((agent) => turnOn(agent, startDeadline)));
+    const webhooksOn: WebhookChange[] = [
+      ...atStart.unreadable.map((unreadable) => ({
+        unreadable,
+        result: "failed" as const,
+        // Setup needs the workspace, which is what the broken file lost, so the user gets it from the dashboard.
+        // No restart: with a listener running, setup turns the webhook on and saves the secret itself.
+        reason: `couldn't read ${unreadable.path} (${unreadable.reason}), so its webhook wasn't turned on; run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>`,
+      })),
+      ...(signal.aborted ? [] : await Promise.all(atStart.agents.map((agent) => turnOn(agent, startDeadline)))),
+    ];
     await recordFailures(webhooksOn, "on");
     request.onStarted?.({ listener, webhooks: webhooksOn });
 
@@ -140,7 +152,15 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     cleanUpTimer = undefined;
 
     const shutdown = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
-    const webhooksOff = await Promise.all((await agentsToTurnOff(webhooksOn, shutdown)).map((agent) => turnOff(agent, shutdown)));
+    const toTurnOff = await agentsToTurnOff(atStart, shutdown);
+    const webhooksOff: WebhookChange[] = [
+      ...toTurnOff.unreadable.map((unreadable) => ({
+        unreadable,
+        result: "failed" as const,
+        reason: `couldn't read ${unreadable.path} (${unreadable.reason}); its webhook may still point here, so run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>, then run listen again`,
+      })),
+      ...(await Promise.all(toTurnOff.agents.map((agent) => turnOff(agent, shutdown)))),
+    ];
     await recordFailures(webhooksOff, "off");
     return { ok: true, status: "stopped", by, webhooks: webhooksOff };
   } finally {
@@ -176,21 +196,28 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     }
   }
 
-  // Agents set up while listening are included: setup turned their webhook on itself.
-  async function agentsToTurnOff(atStart: WebhookChange[], stopSignal: AbortSignal): Promise<Agent[]> {
+  // Read again, so agents set up while listening are included: setup turned their webhook on itself. An
+  // agent.json broken while running still has its copy from the start, which is enough to turn it off.
+  async function agentsToTurnOff(atStart: LoadedAgents, stopSignal: AbortSignal): Promise<LoadedAgents> {
+    let now: LoadedAgents;
     try {
-      return await ports.inbox.loadAgents(stopSignal);
+      now = await ports.inbox.loadAgents(stopSignal);
     } catch (error) {
       ports.debug("listen.reload_failed", { reason: error instanceof Error ? error.message : String(error) });
-      return atStart.map((change) => change.agent);
+      return atStart;
     }
+    const fromStart = new Map(atStart.agents.map((agent) => [agent.id, agent]));
+    return {
+      agents: [...now.agents, ...now.unreadable.flatMap((broken) => fromStart.get(broken.id) ?? [])],
+      unreadable: now.unreadable.filter((broken) => !fromStart.has(broken.id)),
+    };
   }
 
   async function recordFailures(changes: WebhookChange[], turning: "on" | "off"): Promise<void> {
     const failed = changes.filter((change) => change.result === "failed");
-    for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: change.agent.id, result: change.result });
+    for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: agentId(change), result: change.result });
     if (failed.length === 0) return;
-    const names = failed.map((change) => `${change.agent.username} (${change.reason})`).join(", ");
+    const names = failed.map((change) => `${"agent" in change ? change.agent.username : change.unreadable.id} (${change.reason})`).join(", ");
     await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${names}` } }).catch(() => undefined);
   }
 
@@ -211,6 +238,10 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       cleaning = false;
     }
   }
+}
+
+function agentId(change: WebhookChange): string {
+  return "agent" in change ? change.agent.id : change.unreadable.id;
 }
 
 function aborted(signal: AbortSignal): Promise<void> {

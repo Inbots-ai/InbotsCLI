@@ -24,11 +24,20 @@ test("running: the listener, its activity and each agent with its unread count",
       { agent: agent("a1"), unread: 2 },
       { agent: agent("a2"), unread: 0 },
     ],
+    unreadable: [],
   });
 });
 
 test("stopped: the last activity is still shown, and no agents is an empty list", async () => {
   const lock = fakeListenerLock();
   lock.activity = { lastError: { at: "2026-12-02T02:00:00.000Z", message: "boom" } };
-  assert.deepEqual(await listenStatus({ inbox: fakeAgentInbox(), lock }, signal), { status: "stopped", activity: { lastError: { at: "2026-12-02T02:00:00.000Z", message: "boom" } }, agents: [] });
+  assert.deepEqual(await listenStatus({ inbox: fakeAgentInbox(), lock }, signal), { status: "stopped", activity: { lastError: { at: "2026-12-02T02:00:00.000Z", message: "boom" } }, agents: [], unreadable: [] });
+});
+
+test("an unreadable agent.json is its own row; the other agents are still counted", async () => {
+  const inbox = fakeAgentInbox([agent("a1"), agent("a2")]);
+  inbox.breakAgent("a2");
+  const status = await listenStatus({ inbox, lock: fakeListenerLock() }, signal);
+  assert.deepEqual(status.agents, [{ agent: agent("a1"), unread: 0 }]);
+  assert.deepEqual(status.unreadable.map((broken) => broken.id), ["a2"]);
 });
