@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { link, mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Agent } from "../../ports/agent.ts";
-import type { AgentInbox, QueueEventResult, TakenEvent } from "../../ports/agent-inbox.ts";
+import type { AgentInbox, QueueEventResult, TakenEvent, UnreadableAgent } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 
 const STUCK_AFTER_MS = 10 * 60 * 1000;
@@ -38,21 +38,26 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
     async loadAgents(signal) {
       signal.throwIfAborted();
       const agents: Agent[] = [];
+      const unreadable: UnreadableAgent[] = [];
       for (const id of await agentIds()) {
+        signal.throwIfAborted();
         const path = join(folder(id), "agent.json");
-        const text = await readFile(path, "utf8").catch(ifMissing(undefined));
-        if (text !== undefined) agents.push(parseAgent(text, path));
+        const read = await readAgent(path);
+        if (read === undefined) continue;
+        if (typeof read === "string") unreadable.push({ id, path, reason: read });
+        else agents.push(read);
       }
-      debug("inbox.load", { agents: agents.length });
-      return agents;
+      debug("inbox.load", { agents: agents.length, unreadable: unreadable.length });
+      return { agents, unreadable };
     },
 
     async loadAgent(agentId, signal) {
       signal.throwIfAborted();
       if (!SAFE_NAME.test(agentId)) return undefined;
       const path = join(folder(agentId), "agent.json");
-      const text = await readFile(path, "utf8").catch(ifMissing(undefined));
-      return text === undefined ? undefined : parseAgent(text, path);
+      const read = await readAgent(path);
+      if (typeof read === "string") throw new Error(`couldn't read ${path} (${read}); run inbots agent setup again`);
+      return read;
     },
 
     async saveAgent(agent, signal) {
@@ -183,12 +188,23 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
 }
 
 // A hand-edited or cut-off agent.json must name its path, or the user can't tell which file to fix.
-function parseAgent(text: string, path: string): Agent {
+/** The agent; undefined when there's no agent.json; a string saying why it can't be read. */
+async function readAgent(path: string): Promise<Agent | string | undefined> {
+  let text: string | undefined;
+  try {
+    text = await readFile(path, "utf8").catch(ifMissing(undefined));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? (error as Error).message; // EACCES, EISDIR
+  }
+  return text === undefined ? undefined : parseAgent(text);
+}
+
+function parseAgent(text: string): Agent | string {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new Error(`couldn't read ${path} (${(error as Error).message}); run inbots agent setup again`);
+    return (error as Error).message;
   }
   const agent = value as Partial<Agent> | null;
   const isAgent =
@@ -198,8 +214,7 @@ function parseAgent(text: string, path: string): Agent {
     typeof agent.workspace?.id === "string" &&
     typeof agent.workspace.name === "string" &&
     (agent.webhookUrl === null || typeof agent.webhookUrl === "string");
-  if (!isAgent) throw new Error(`couldn't read ${path} (not an agent); run inbots agent setup again`);
-  return agent as Agent;
+  return isAgent ? (agent as Agent) : "not an agent";
 }
 
 // Sorts by time, then by order within this process, then randomly across processes.

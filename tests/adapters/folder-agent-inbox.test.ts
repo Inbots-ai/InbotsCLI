@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { link, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -18,7 +18,10 @@ async function freshInbox() {
   return { inbox: createFolderAgentInbox({ root, debug: debug.log }), root, debug };
 }
 
-agentInboxContract("folder-agent-inbox", async () => (await freshInbox()).inbox);
+agentInboxContract("folder-agent-inbox", async () => {
+  const { inbox, root } = await freshInbox();
+  return { inbox, breakAgent: (agentId) => writeFile(join(root, agentId, "agent.json"), "{cut off") };
+});
 
 test("an event written to tmp/ and claimed before a crash is queued at the next start", async () => {
   const { inbox, root } = await freshInbox();
@@ -79,13 +82,19 @@ test("finishInterruptedWrites never touches a setup's agent.json mid-write", asy
   assert.deepEqual((await readdir(join(root, AGENT.id))).sort(), ["agent.json", "queue", "seen", "taken", "tmp"]);
 });
 
-test("a corrupt or wrong-shaped agent.json names its path", async () => {
+test("a corrupt, wrong-shaped or unreadable agent.json is listed with its path and why", async () => {
   const { inbox, root } = await freshInbox();
   await inbox.saveAgent(AGENT, signal);
-  await writeFile(join(root, AGENT.id, "agent.json"), "{cut off");
-  await assert.rejects(inbox.loadAgents(signal), (error: Error) => error.message.includes(join(root, AGENT.id, "agent.json")));
-  await writeFile(join(root, AGENT.id, "agent.json"), JSON.stringify({ id: AGENT.id }));
-  await assert.rejects(inbox.loadAgents(signal), /not an agent/);
+  const path = join(root, AGENT.id, "agent.json");
+  await writeFile(path, "{cut off");
+  const corrupt = (await inbox.loadAgents(signal)).unreadable;
+  assert.deepEqual(corrupt.map((agent) => [agent.id, agent.path]), [[AGENT.id, path]]);
+  assert.match(corrupt[0]?.reason ?? "", /JSON/);
+  await writeFile(path, JSON.stringify({ id: AGENT.id }));
+  assert.deepEqual((await inbox.loadAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "not an agent" }]);
+  await rm(path);
+  await mkdir(path); // a folder where the file should be: EISDIR
+  assert.deepEqual((await inbox.loadAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "EISDIR" }]);
 });
 
 test("a corrupt agent.json for one agent leaves loadAgent working for the others, and names its path for itself", async () => {
@@ -96,7 +105,7 @@ test("a corrupt agent.json for one agent leaves loadAgent working for the others
   await writeFile(join(root, broken.id, "agent.json"), "{cut off");
   assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
   await assert.rejects(inbox.loadAgent(broken.id, signal), (error: Error) => error.message.includes(join(root, broken.id, "agent.json")));
-  await assert.rejects(inbox.loadAgents(signal), /couldn't read/);
+  assert.deepEqual((await inbox.loadAgents(signal)).agents, [AGENT]);
 });
 
 test("loadAgent never reads outside the agents folder", async () => {
@@ -107,7 +116,7 @@ test("loadAgent never reads outside the agents folder", async () => {
 
 test("a missing agents folder means no agents, not an error", async () => {
   const { inbox } = await freshInbox();
-  assert.deepEqual(await inbox.loadAgents(signal), []);
+  assert.deepEqual(await inbox.loadAgents(signal), { agents: [], unreadable: [] });
   assert.equal(await inbox.finishInterruptedWrites(signal), 0);
   assert.equal(await inbox.returnStuckEvents(new Date(), signal), 0);
 });
