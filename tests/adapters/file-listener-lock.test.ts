@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFile, rm, stat, mkdtemp, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createFileListenerLock } from "../../src/adapters/driven/file-listener-lock.ts";
+import type { ListenerInfo } from "../../src/ports/listener-lock.ts";
+import { fakeDebugLog } from "../support/fake-debug-log.ts";
+
+const signal = new AbortController().signal;
+const TOKEN = "a".repeat(64);
+const OTHER_TOKEN = "b".repeat(64);
+
+async function setUp(t: { after(fn: () => Promise<void> | void): void }, stopWaitMs?: number) {
+  const dir = await mkdtemp(join(tmpdir(), "inbots-lock-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const debug = fakeDebugLog();
+  const lock = createFileListenerLock({ dir, debug: debug.log, stopWaitMs });
+  return { dir, lock, debug };
+}
+
+// Stands in for a running listener's control server: answers the liveness probe, and on a stop with the
+// right token releases the lock the way listen would.
+async function controlServer(t: { after(fn: () => Promise<void> | void): void }, instanceId: string, onStop?: (token: string | undefined) => Promise<void>) {
+  const stops: (string | undefined)[] = [];
+  const server: Server = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/listener") return void response.end(JSON.stringify({ instanceId }));
+    if (request.method === "POST" && request.url === "/listener/stop") {
+      const token = request.headers["inbots-stop-token"] as string | undefined;
+      stops.push(token);
+      await onStop?.(token);
+      return void response.end("{}");
+    }
+    response.statusCode = 404;
+    response.end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections(); // fetch keeps connections alive, which would hold close() open
+    return new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return { port: (server.address() as AddressInfo).port, stops };
+}
+
+function info(instanceId: string, controlPort: number, pid = process.pid): ListenerInfo {
+  return { instanceId, pid, port: 7777, controlPort, url: "https://abc.example", startedAt: "2026-12-02T00:00:00.000Z" };
+}
+
+async function deadPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", ""]);
+  await once(child, "exit");
+  return child.pid ?? 999_999;
+}
+
+test("the first claim wins, and a second is refused while the holder answers its probe", async (t) => {
+  const { lock } = await setUp(t);
+  const control = await controlServer(t, "one");
+  assert.deepEqual(await lock.claim(info("one", control.port), TOKEN), { ok: true });
+  assert.deepEqual(await lock.claim(info("two", 1), OTHER_TOKEN), { ok: false, holder: info("one", control.port) });
+});
+
+test("the lock file is 0600 and holds the stop token, which readState and claim never return", async (t) => {
+  const { lock, dir } = await setUp(t);
+  const control = await controlServer(t, "one");
+  await lock.claim(info("one", control.port), TOKEN);
+  if (process.platform !== "win32") assert.equal((await stat(join(dir, "listener.lock"))).mode & 0o777, 0o600);
+  assert.match(await readFile(join(dir, "listener.lock"), "utf8"), new RegExp(TOKEN));
+  const refused = await lock.claim(info("two", 1), OTHER_TOKEN);
+  const state = await lock.readState();
+  assert.doesNotMatch(JSON.stringify([refused, state]), new RegExp(TOKEN));
+  assert.equal(state.status, "running");
+});
+
+test("a lock whose process is gone is stale and is taken over", async (t) => {
+  const { lock } = await setUp(t);
+  const control = await controlServer(t, "old");
+  await lock.claim(info("old", control.port, await deadPid()), TOKEN);
+  assert.deepEqual(await lock.claim(info("new", 1), OTHER_TOKEN), { ok: true });
+});
+
+test("a live pid whose control port answers with another instanceId is a reused pid, so the lock is stale", async (t) => {
+  const { lock } = await setUp(t);
+  const imposter = await controlServer(t, "someone-else");
+  await lock.claim(info("old", imposter.port), TOKEN);
+  assert.deepEqual(await lock.claim(info("new", 1), OTHER_TOKEN), { ok: true });
+});
+
+test("an unreadable lock file (a crash mid-write) is stale", async (t) => {
+  const { lock, dir } = await setUp(t);
+  await writeFile(join(dir, "listener.lock"), "{not json");
+  assert.deepEqual(await lock.claim(info("new", 1), TOKEN), { ok: true });
+});
+
+test("release removes only this listener's lock", async (t) => {
+  const { lock } = await setUp(t);
+  const control = await controlServer(t, "one");
+  await lock.claim(info("one", control.port), TOKEN);
+  await lock.release(info("two", control.port));
+  assert.equal((await lock.readState()).status, "running");
+  await lock.release(info("one", control.port));
+  assert.equal((await lock.readState()).status, "stopped");
+});
+
+test("activity is merged, kept across restarts, and read back with the state", async (t) => {
+  const { lock } = await setUp(t);
+  assert.deepEqual(await lock.readState(), { status: "stopped", activity: {} });
+  await lock.recordActivity({ lastEventAt: "2026-12-02T01:00:00.000Z" });
+  await lock.recordActivity({ lastError: "no signing secret for research-bot" });
+  assert.deepEqual(await lock.readState(), {
+    status: "stopped",
+    activity: { lastEventAt: "2026-12-02T01:00:00.000Z", lastError: "no signing secret for research-bot" },
+  });
+});
+
+test("stopHolder asks over the control port with the lock's token, and the holder's release is a clean stop", async (t) => {
+  const { lock } = await setUp(t);
+  let holder: ListenerInfo | undefined;
+  const control = await controlServer(t, "one", async (token) => {
+    if (token === TOKEN && holder) await lock.release(holder);
+  });
+  holder = info("one", control.port);
+  await lock.claim(holder, TOKEN);
+  assert.deepEqual(await lock.stopHolder(holder, signal), { status: "stopped" });
+  assert.deepEqual(control.stops, [TOKEN]);
+  assert.deepEqual(await lock.claim(info("two", 1), OTHER_TOKEN), { ok: true });
+});
+
+test("a holder that doesn't stop in time is killed and its lock taken over", async (t) => {
+  const { lock, debug } = await setUp(t, 300);
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  const exited = once(child, "exit"); // attached now: the kill may land before the test awaits it
+  t.after(() => void child.kill("SIGKILL"));
+  const control = await controlServer(t, "stuck");
+  const holder = info("stuck", control.port, child.pid);
+  await lock.claim(holder, TOKEN);
+  assert.deepEqual(await lock.stopHolder(holder, signal), { status: "killed" });
+  await exited;
+  assert.equal((await lock.readState()).status, "stopped");
+  debug.assertNoSecrets([TOKEN]);
+});
+
+test("stopping a holder that already left is a clean stop", async (t) => {
+  const { lock } = await setUp(t);
+  assert.deepEqual(await lock.stopHolder(info("gone", 1), signal), { status: "stopped" });
+});
