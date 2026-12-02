@@ -126,7 +126,9 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const webhooksOn: WebhookChange[] = atStart.unreadable.map((unreadable) => ({
       unreadable,
       result: "failed",
-      reason: `couldn't read ${unreadable.path} (${unreadable.reason}), so its webhook wasn't turned on; run inbots agent setup ${unreadable.id} again, then restart listen`,
+      // Setup needs the workspace, which is what the broken file lost, so the user gets it from the dashboard.
+      // No restart: with a listener running, setup turns the webhook on and saves the secret itself.
+      reason: `couldn't read ${unreadable.path} (${unreadable.reason}), so its webhook wasn't turned on; run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>`,
     }));
     for (const agent of atStart.agents) {
       if (signal.aborted) break;
@@ -151,7 +153,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const webhooksOff: WebhookChange[] = toTurnOff.unreadable.map((unreadable) => ({
       unreadable,
       result: "failed",
-      reason: `couldn't read ${unreadable.path} (${unreadable.reason}); its webhook may still point here, so fix it with inbots agent setup ${unreadable.id}, then run listen again`,
+      reason: `couldn't read ${unreadable.path} (${unreadable.reason}); its webhook may still point here, so run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>, then run listen again`,
     }));
     for (const agent of toTurnOff.agents) webhooksOff.push(await turnOff(agent, shutdown));
     await recordFailures(webhooksOff, "off");

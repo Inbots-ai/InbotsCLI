@@ -278,13 +278,13 @@ test("an unreadable agent.json at start: that agent is failed at start and stop 
   t.inbox.breakAgent("a2");
   const done = await run(t, (started) => {
     assert.deepEqual(started.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "on"]]);
-    assert.match(started.webhooks[0]?.reason ?? "", /couldn't read \/fake\/\.inbots\/agents\/a2\/agent\.json \(not an agent\), so its webhook wasn't turned on; run inbots agent setup a2/);
+    assert.match(started.webhooks[0]?.reason ?? "", /couldn't read \/fake\/\.inbots\/agents\/a2\/agent\.json \(not an agent\), so its webhook wasn't turned on; run inbots agent setup a2 --workspace <workspace id from the dashboard>$/);
     assert.match(t.lock.activity.lastError ?? "", /webhook on for a2 \(couldn't read/);
     t.stop();
   });
   assert.ok(done.ok);
   assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "off"]]);
-  assert.match(done.webhooks[0]?.reason ?? "", /may still point here/);
+  assert.match(done.webhooks[0]?.reason ?? "", /may still point here, so run inbots agent setup a2 --workspace <workspace id from the dashboard>, then run listen again$/);
   assert.deepEqual(t.api.calls.map((call) => call.argument), [`a1 ${URL}/hooks/a1`, `a1 ${URL}/hooks/a1`], "nothing is called for a2");
   assert.match(t.lock.activity.lastError ?? "", /webhook off for a2/);
 });
