@@ -9,7 +9,7 @@ import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
 
 export type TakeAgentEventsPorts = {
-  inbox: Pick<AgentInbox, "loadAgents" | "takeNextEvent" | "finishEvent">;
+  inbox: Pick<AgentInbox, "loadAgent" | "takeNextEvent" | "finishEvent">;
   api: Pick<InbotsApi, "markDelivered">;
   debug: DebugLog;
 };
@@ -34,8 +34,8 @@ export async function takeAgentEvents(
   show: (eventLine: string) => Promise<void>,
   signal: AbortSignal,
 ): Promise<TakeAgentEventsOutcome> {
-  const agents = await ports.inbox.loadAgents(signal);
-  if (!agents.some((agent) => agent.id === request.agentId)) return { status: "not_set_up" };
+  // Only this agent's file: another agent's broken agent.json must not stop this hook.
+  if ((await ports.inbox.loadAgent(request.agentId, signal)) === undefined) return { status: "not_set_up" };
 
   let shown = 0;
   const notMarked: NotMarked[] = [];

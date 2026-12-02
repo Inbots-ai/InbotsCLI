@@ -107,7 +107,7 @@ test("a failed or unknown delivery is reported with its reason, and the event is
 test("an agent not set up on this machine is not_set_up, and its queue is never touched", async () => {
   const { inbox, run } = await setUp([message("d1")]);
   assert.deepEqual(await run({ agentId: "a9" }), { status: "not_set_up" });
-  assert.deepEqual(inbox.calls.map((call) => call.method), ["loadAgents"]);
+  assert.deepEqual(inbox.calls.map((call) => call.method), ["loadAgent"]);
 });
 
 test("a body that isn't JSON is still shown, and never marked", async () => {
@@ -168,4 +168,10 @@ test("each event is shown as one line: pretty-printed JSON is compacted, and oth
   await run();
   assert.deepEqual(shown, [message("d1"), "line one\\nline two"]);
   assert.ok(shown.every((line) => !line.includes("\n")));
+});
+
+test("another agent's unreadable agent.json doesn't stop this agent's events", async () => {
+  const { inbox, run } = await setUp([message("d1")], [marked]);
+  inbox.fail.loadAgents = new Error("couldn't read ~/.inbots/agents/a2/agent.json (not an agent)");
+  assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
 });
