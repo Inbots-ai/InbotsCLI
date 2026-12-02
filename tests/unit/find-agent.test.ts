@@ -22,3 +22,23 @@ test("findAgent: no match is not_found; an API failure is failed", async () => {
   assert.deepEqual(await findAgent(api, "t", WORKSPACE, "nobody", signal), { status: "not_found" });
   assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "failed", failure });
 });
+
+test("findAgent: an archived agent is archived, without the flag on the agent; a live agent's name wins", async () => {
+  const archivedBot = { ...BOT, archived: true };
+  const liveNamesake = { ...BOT, id: "a3" };
+  const api = fakeInbotsApi({
+    listAgents: [
+      { ok: true, data: [archivedBot] },
+      { ok: true, data: [archivedBot] },
+      { ok: true, data: [archivedBot, liveNamesake] },
+    ],
+  });
+  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "archived", agent: BOT });
+  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "archived", agent: BOT });
+  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "found", agent: liveNamesake });
+});
+
+test("findAgent strips archived: false, so a found agent is a plain Agent", async () => {
+  const api = fakeInbotsApi({ listAgents: [{ ok: true, data: [{ ...BOT, archived: false }] }] });
+  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "found", agent: BOT });
+});

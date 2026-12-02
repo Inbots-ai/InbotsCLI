@@ -7,7 +7,11 @@ export type WorkspaceFind =
   | { status: "workspace_not_found" }
   | { status: "failed"; failure: ApiFailure };
 
-export type AgentFind = { status: "found"; agent: Agent } | { status: "not_found" } | { status: "failed"; failure: ApiFailure };
+export type AgentFind =
+  | { status: "found"; agent: Agent }
+  | { status: "archived"; agent: Agent } // restore it on the dashboard first
+  | { status: "not_found" }
+  | { status: "failed"; failure: ApiFailure };
 
 /** The workspace's name comes from here: agents are shown and stored by name, never by bare id. */
 export async function findWorkspace(
@@ -22,7 +26,8 @@ export async function findWorkspace(
   return workspace === undefined ? { status: "workspace_not_found" } : { status: "found", workspace: { id: workspace.id, name: workspace.name } };
 }
 
-/** By id or by name. Names are unique inside a workspace, so there is never more than one match. */
+/** By id, then by name. A live agent's name wins over an archived one's, since the server frees an archived
+ *  agent's name for reuse. */
 export async function findAgent(
   api: Pick<InbotsApi, "listAgents">,
   token: string,
@@ -32,6 +37,10 @@ export async function findAgent(
 ): Promise<AgentFind> {
   const listed = await api.listAgents(token, workspace, signal);
   if (!listed.ok) return { status: "failed", failure: listed.failure };
-  const agent = listed.data.find((candidate) => candidate.id === nameOrId) ?? listed.data.find((candidate) => candidate.username === nameOrId);
-  return agent === undefined ? { status: "not_found" } : { status: "found", agent };
+  const named = listed.data.filter((candidate) => candidate.username === nameOrId);
+  const match =
+    listed.data.find((candidate) => candidate.id === nameOrId) ?? named.find((candidate) => !candidate.archived) ?? named[0];
+  if (match === undefined) return { status: "not_found" };
+  const { archived, ...agent } = match; // archived is the server's, never stored
+  return { status: archived ? "archived" : "found", agent };
 }

@@ -15,23 +15,28 @@ src/
   node-version-check.ts      the minimum Node and the check; imports nothing
   main.ts                    wiring only: Ctrl-C, builds the adapters lazily, the command table
   core/                      business logic
-    core-ports.ts            CorePorts, and ReadOnlyCorePorts for use cases that store nothing
+    core-ports.ts            CorePorts and ReadOnlyCorePorts, for the auth, workspace and create-agent use cases
     stored-cli-sign-in.ts    the stored sign-in's format and readCliSignIn; shared by every group
+    signing-secret-name.ts   agent:<id>:webhook, the name an agent's signing secret is stored under
+    listener-address.ts      hookUrl: the listener URL an agent's webhook points at
     auth/                    login.ts, logout.ts
     workspace/               list-workspaces.ts
-    agent/                   create-agent.ts
-    networking/              webhooks, listening (later)
-    harness/                 check-updates, session guard, update text (later)
-  ports/                     interfaces and types only: inbots-api.ts, secret-store.ts, debug-log.ts
+    agent/                   create-agent.ts, find-agent.ts, list-agents.ts, set-up-agent.ts
+    networking/              listen.ts, receive-event.ts, listen-status.ts
+    harness/                 take-agent-events.ts; check-updates and the session guard (later)
+  ports/                     interfaces and types only: inbots-api.ts, secret-store.ts, debug-log.ts,
+                             agent.ts (the Agent type), agent-inbox.ts, listener-lock.ts
   adapters/
     driving/                 code that calls the core
       cli/                   command-dispatch.ts, failure-output.ts, open-in-browser.ts
         commands/<group>/    one file per command, e.g. commands/auth/login-command.ts
-    driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts
+    driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts,
+                             folder-agent-inbox.ts, file-listener-lock.ts
       secret-store/          a port with several implementations gets a folder
 tests/
   support/                   import-boundary-rules.ts, fake-inbots-api.ts, fake-secret-store.ts,
-                             fake-debug-log.ts, fake-inbots-server.ts
+                             fake-debug-log.ts, fake-inbots-server.ts, fake-agent-inbox.ts,
+                             fake-listener-lock.ts, agent-inbox-contract.ts (run on the fake and the folder)
   unit/                      core and dispatch against the fakes, plus import-boundary-rules.test.ts
   adapters/                  adapters against a temp folder or fake-inbots-server; mirrors src/adapters
 ```
@@ -52,9 +57,11 @@ rules, named in every violation:
 
 `main.ts` may import anything.
 
-One more rule is checked by the compiler, not the test: a use case that must store nothing
-(`core/workspace`, `core/agent`) takes `ReadOnlyCorePorts`, whose `secrets` has only `read`. A write
-there fails `npm run typecheck`, and `tests/unit/read-only-secrets.test.ts` keeps it that way.
+One more rule is checked by the compiler, not the test: a use case gets only the port functions it
+calls. Each new use case declares its own ports type with `Pick` (`SetUpAgentPorts`, `ListenPorts`), so
+one that must never write the sign-in takes `secrets: Pick<SecretStore, "read">`, and a write fails
+`npm run typecheck`. The first use cases (workspace, create-agent) take `ReadOnlyCorePorts`, whose
+`secrets` has only `read`; `tests/unit/read-only-secrets.test.ts` keeps it that way.
 
 ## When something gets its own file
 
@@ -75,7 +82,14 @@ enough; with none, it goes in the file of the code that uses it.
 
 ## Ports
 
-`InbotsApi` (the server boundary), `SecretStore` and `DebugLog`. Each is an `interface` whose members are
+- `InbotsApi`: the server boundary.
+- `SecretStore`: the sign-in (keychain or credentials.json) and, as a second instance, the agents'
+  signing secrets (always credentials.json).
+- `DebugLog`.
+- `AgentInbox`: the agents set up on this machine and their event queues (folders today, SQLite maybe).
+- `ListenerLock`: the one listener per machine, its address and its last activity.
+
+The `Agent` type sits in `ports/agent.ts`, because `InbotsApi` and `AgentInbox` both use it. Each port is an `interface` whose members are
 functions, or a plain function type, with no classes and no DI container. A port is declared once and
 never reopened by declaration merging. An adapter that needs more writes its own `interface … extends`
 the port. Add a port only for something we may swap.
@@ -149,8 +163,9 @@ or user code, stored secret, email, request or response body, or header.
 ## Never
 
 - Print a key or token.
-- Store a secret anywhere else: secrets go to the keychain. Only where a machine has none, they go to
-  `~/.inbots/credentials.json` (0600), and the user is told.
+- Store a secret anywhere else. The CLI sign-in goes to the keychain, and only where a machine has none,
+  to `~/.inbots/credentials.json` (0600), and the user is told. An agent's signing secret always goes to
+  `credentials.json` under `agent:<id>:webhook`, because the listener reads it on every event.
 - `npm publish`. Releases are Harmit's.
 - Read the server's code anywhere but `origin/main`, or edit the server repo.
 
