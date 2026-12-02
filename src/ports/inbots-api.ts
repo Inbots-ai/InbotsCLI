@@ -70,7 +70,8 @@ export type AgentCreation =
 
 export type AgentWorkspace = Agent["workspace"];
 
-// archived: the server's archivedAt is set. Absent means live. Never saved in agent.json.
+// archived: the server's archivedAt is set. The adapter always sets it; optional only so fakes can pass a
+// plain Agent. Never saved in agent.json.
 export type ListedAgent = Agent & { archived?: boolean };
 
 // refused: a 400, for a bad URL or an archived agent; message is the server's, as is.
