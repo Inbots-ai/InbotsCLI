@@ -13,6 +13,7 @@ import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
 import { hookUrl } from "../listener-address.ts";
+import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
 import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
 
@@ -21,9 +22,10 @@ const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
 
 export type ListenPorts = {
-  api: Pick<InbotsApi, "getAgent" | "setAgentWebhook">;
+  api: Pick<InbotsApi, "setWebhook" | "clearWebhook">;
   secrets: Pick<SecretStore, "read">; // the CLI sign-in, never written
-  signingSecrets: Pick<SecretStore, "read">; // credentials.json, never written by the listener
+  // credentials.json: read on every event, written with the secret setWebhook returns at start.
+  signingSecrets: Pick<SecretStore, "read" | "write">;
   inbox: Pick<
     AgentInbox,
     "loadAgents" | "loadAgent" | "queueEvent" | "finishInterruptedWrites" | "returnStuckEvents" | "deleteOldSeen"
@@ -53,7 +55,8 @@ export type ListenRequest = {
 };
 
 // on/off: changed. skipped: at stop, the webhook already points elsewhere (another machine took the agent
-// over) or the agent is gone from Inbots, so it's left alone. failed: the call failed; reason says why.
+// over) or the agent is gone from Inbots, so it's left alone. failed: the call failed, the server refused
+// it (an archived agent, a bad URL), or the secret couldn't be saved; reason says why.
 export type WebhookChange = { agent: Agent; result: "on" | "off" | "skipped" | "failed"; reason?: string };
 
 export type ListenResult =
@@ -71,6 +74,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
   if (stored.status === "not_signed_in") return { ok: false, failure: { type: "not_signed_in" } };
   if (stored.status === "unreadable") return { ok: false, failure: { type: "sign_in_unreadable", reason: stored.reason } };
   const { token } = stored.signIn;
+
+  let cleaning = false; // cleanUp runs never overlap: a slow one just delays the next
 
   const instanceId = randomUUID();
   const stopToken = randomBytes(32).toString("hex");
@@ -145,26 +150,27 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     await ports.lock.release(listener);
   }
 
+  // One agent's failure is recorded and the others go on; its events keep failing visibly on Inbots.
   async function turnOn(agent: Agent, callSignal: AbortSignal): Promise<WebhookChange> {
-    const result = await ports.api.setAgentWebhook(token, agent.workspace, agent.id, hookUrl(request.url, agent.id), callSignal);
-    if (!result.ok) return { agent, result: "failed", reason: result.failure.reason };
-    if (result.data.status === "not_found") return { agent, result: "failed", reason: "the agent is no longer on Inbots" };
-    return { agent, result: "on" };
+    try {
+      const set = await ports.api.setWebhook(token, agent.workspace, agent.id, hookUrl(request.url, agent.id), callSignal);
+      if (!set.ok) return { agent, result: "failed", reason: set.failure.reason };
+      if (set.data.status === "not_found") return { agent, result: "failed", reason: "the agent is no longer on Inbots" };
+      if (set.data.status === "refused") return { agent, result: "failed", reason: set.data.message };
+      await ports.signingSecrets.write(signingSecretName(agent.id), set.data.secret, callSignal);
+      return { agent, result: "on" };
+    } catch (error) {
+      return { agent, result: "failed", reason: error instanceof Error ? error.message : String(error) };
+    }
   }
 
-  // Only where the webhook is still this listener's: stopping one machine must never cut off another that
-  // took the agent over. ponytail: get-then-set can race such a takeover; the server's onlyIfCurrent would
-  // close it (asked of tester-a).
+  // The server clears only while the webhook still points here, so stopping one machine never cuts off
+  // another that took the agent over.
   async function turnOff(agent: Agent, stopSignal: AbortSignal): Promise<WebhookChange> {
     try {
-      const live = await ports.api.getAgent(token, agent.workspace, agent.id, stopSignal);
-      if (!live.ok) return { agent, result: "failed", reason: live.failure.reason };
-      if (live.data.status === "not_found" || live.data.agent.webhookUrl !== hookUrl(request.url, agent.id)) {
-        return { agent, result: "skipped" };
-      }
-      const result = await ports.api.setAgentWebhook(token, agent.workspace, agent.id, null, stopSignal);
-      if (!result.ok) return { agent, result: "failed", reason: result.failure.reason };
-      return { agent, result: result.data.status === "not_found" ? "skipped" : "off" };
+      const cleared = await ports.api.clearWebhook(token, agent.workspace, agent.id, hookUrl(request.url, agent.id), stopSignal);
+      if (!cleared.ok) return { agent, result: "failed", reason: cleared.failure.reason };
+      return { agent, result: cleared.data.status === "cleared" ? "off" : "skipped" };
     } catch (error) {
       return { agent, result: "failed", reason: error instanceof Error ? error.message : String(error) };
     }
@@ -188,8 +194,6 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     await ports.lock.recordActivity({ lastError: `Couldn't turn the webhook ${turning} for ${names}` }).catch(() => undefined);
   }
 
-  // Overlapping runs can't happen: a run that takes longer than the interval just delays the next.
-  let cleaning = false;
   async function cleanUp(): Promise<void> {
     if (cleaning) return;
     cleaning = true;
