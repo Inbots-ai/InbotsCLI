@@ -116,3 +116,37 @@ test("a body that isn't JSON is still shown, and never marked", async () => {
   assert.deepEqual(shown, ["not json"]);
   assert.equal(api.calls.length, 0);
 });
+
+test("if showing fails (the harness closed stdout), the event is neither marked nor finished, so it comes back", async () => {
+  const inbox = fakeAgentInbox([BOT]);
+  const signal = new AbortController().signal;
+  await inbox.queueEvent("a1", "k1", message("d1"), signal);
+  const api = fakeInbotsApi({});
+  await assert.rejects(
+    takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, () => {
+      throw new Error("write EPIPE");
+    }, signal),
+    { message: "write EPIPE" },
+  );
+  assert.equal(api.calls.length, 0, "never marked delivered");
+  assert.equal(inbox.taken.size, 1, "left in taken/, so returnStuckEvents puts it back");
+});
+
+test("Ctrl-C while marking rejects with AbortError and leaves the shown event in taken, never finished", async () => {
+  const inbox = fakeAgentInbox([BOT]);
+  const controller = new AbortController();
+  await inbox.queueEvent("a1", "k1", message("d1"), controller.signal);
+  const api = fakeInbotsApi({
+    markDelivered: [
+      () => {
+        controller.abort();
+        controller.signal.throwIfAborted();
+        return { ok: true, data: { status: "marked" } };
+      },
+    ],
+  });
+  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, () => {}, controller.signal), {
+    name: "AbortError",
+  });
+  assert.equal(inbox.taken.size, 1);
+});
