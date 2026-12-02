@@ -51,7 +51,8 @@ test("an unknown agent is refused before any secret is read", async () => {
 test("a missing secret is refused before the signature is checked, and lastError says which setup to run", async () => {
   const { inbox, lock, receive } = setUp({});
   assert.deepEqual(await receive({ signature: "sha256=00" }), { status: "secret_missing" });
-  assert.equal(lock.activity.lastError, "No signing secret for research-bot on this machine; run inbots agent setup research-bot --workspace w1");
+  assert.equal(lock.activity.lastError?.message, "No signing secret for research-bot on this machine; run inbots agent setup research-bot --workspace w1");
+  assert.ok(!Number.isNaN(Date.parse(lock.activity.lastError?.at ?? "")), "the error carries when it happened");
   assert.equal(inbox.queues.get("a1")?.length, 0);
 });
 
@@ -60,7 +61,7 @@ test("a wrong, missing, malformed or other-secret signature is refused and nothi
     const { inbox, lock, receive } = setUp();
     assert.deepEqual(await receive({ signature }), { status: "bad_signature" }, String(signature));
     assert.equal(inbox.queues.get("a1")?.length, 0, String(signature));
-    assert.match(lock.activity.lastError ?? "", /bad signature/);
+    assert.match(lock.activity.lastError?.message ?? "", /bad signature/);
   }
 });
 
@@ -102,10 +103,10 @@ test("a throw rejects (the hook server answers 5xx, Inbots retries) and lastErro
     const { inbox, lock, receive } = setUp();
     inbox.fail[method] = new Error("disk full");
     await assert.rejects(receive({}), { message: "disk full" }, method);
-    assert.equal(lock.activity.lastError, "Couldn't take an event for agent a1: disk full", method);
+    assert.equal(lock.activity.lastError?.message, "Couldn't take an event for agent a1: disk full", method);
   }
   const { signingSecrets, lock, receive } = setUp();
   signingSecrets.fail.read = new Error("Can't read ~/.inbots/credentials.json.");
   await assert.rejects(receive({}));
-  assert.match(lock.activity.lastError ?? "", /agent a1: Can't read/);
+  assert.match(lock.activity.lastError?.message ?? "", /agent a1: Can't read/);
 });

@@ -18,8 +18,9 @@ import { readCliSignIn } from "../stored-cli-sign-in.ts";
 import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
 
 const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
-// Turning webhooks off runs after Ctrl-C has fired the run's signal, so it gets its own deadline.
-const SHUTDOWN_TIMEOUT_MS = 15_000;
+// One deadline for all agents' webhook calls, run at once so a slow agent can't starve the others. Not
+// the run's signal: turning them off runs after Ctrl-C has fired it.
+const WEBHOOKS_TIMEOUT_MS = 15_000;
 
 export type ListenPorts = {
   api: Pick<InbotsApi, "setWebhook" | "clearWebhook">;
@@ -35,7 +36,9 @@ export type ListenPorts = {
 };
 
 export type ListenServers = {
-  // GET /listener answers { instanceId }; POST /listener/stop with the stop token calls onStop.
+  // Binds 127.0.0.1 exactly (not ::1 or "localhost") on an OS-picked port: the lock probes that address,
+  // so a listener bound elsewhere looks stale. GET /listener answers { instanceId }; POST /listener/stop
+  // with the stop token calls onStop.
   startControlServer(control: { instanceId: string; stopToken: string; onStop: () => void }): Promise<RunningServer & { port: number }>;
   // POST /hooks/<agentId> calls onEvent and answers from its result.
   startHookServer(
@@ -117,13 +120,11 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     hooks = started;
     ports.debug("listen.started", { port: request.port, finished_writes: finished });
 
-    // Each call gets its own deadline rather than the run's signal: a Ctrl-C mid-way stops the loop between
-    // agents, and every webhook already on is then turned off again below, never left pointing here.
-    const webhooksOn: WebhookChange[] = [];
-    for (const agent of await ports.inbox.loadAgents(signal)) {
-      if (signal.aborted) break;
-      webhooksOn.push(await turnOn(agent, AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS)));
-    }
+    // Not the run's signal: a Ctrl-C meanwhile lets the calls finish, and every webhook turned on is then
+    // turned off again below, never left pointing here.
+    const agents = await ports.inbox.loadAgents(signal);
+    const startDeadline = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
+    const webhooksOn = signal.aborted ? [] : await Promise.all(agents.map((agent) => turnOn(agent, startDeadline)));
     await recordFailures(webhooksOn, "on");
     request.onStarted?.({ listener, webhooks: webhooksOn });
 
@@ -138,11 +139,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     clearInterval(cleanUpTimer);
     cleanUpTimer = undefined;
 
-    const shutdown = AbortSignal.timeout(SHUTDOWN_TIMEOUT_MS);
-    const webhooksOff: WebhookChange[] = [];
-    for (const agent of await agentsToTurnOff(webhooksOn, shutdown)) {
-      webhooksOff.push(await turnOff(agent, shutdown));
-    }
+    const shutdown = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
+    const webhooksOff = await Promise.all((await agentsToTurnOff(webhooksOn, shutdown)).map((agent) => turnOff(agent, shutdown)));
     await recordFailures(webhooksOff, "off");
     return { ok: true, status: "stopped", by, webhooks: webhooksOff };
   } finally {
@@ -193,7 +191,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: change.agent.id, result: change.result });
     if (failed.length === 0) return;
     const names = failed.map((change) => `${change.agent.username} (${change.reason})`).join(", ");
-    await ports.lock.recordActivity({ lastError: `Couldn't turn the webhook ${turning} for ${names}` }).catch(() => undefined);
+    await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${names}` } }).catch(() => undefined);
   }
 
   async function cleanUp(): Promise<void> {
@@ -208,7 +206,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       if (signal.aborted) return;
       const reason = error instanceof Error ? error.message : String(error);
       ports.debug("listen.clean_up_failed", { reason });
-      await ports.lock.recordActivity({ lastError: `Couldn't clean up the event queues: ${reason}` }).catch(() => undefined);
+      await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't clean up the event queues: ${reason}` } }).catch(() => undefined);
     } finally {
       cleaning = false;
     }

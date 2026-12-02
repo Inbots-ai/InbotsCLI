@@ -71,8 +71,12 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
   // Activity is for listen status only. Failing to record it must never refuse an event that is already
   // queued, or Inbots would retry it for nothing.
   async function note(activity: { lastEventAt?: string; lastError?: string }): Promise<void> {
+    const at = new Date().toISOString();
     try {
-      await ports.lock.recordActivity(activity);
+      await ports.lock.recordActivity({
+        ...(activity.lastEventAt === undefined ? {} : { lastEventAt: activity.lastEventAt }),
+        ...(activity.lastError === undefined ? {} : { lastError: { at, message: activity.lastError } }),
+      });
     } catch (error) {
       ports.debug("listen.activity_failed", { reason: error instanceof Error ? error.message : String(error) });
     }

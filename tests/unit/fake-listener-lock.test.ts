@@ -33,9 +33,9 @@ test("release by another listener leaves the lock alone", async () => {
 test("recorded activity is merged and survives the listener stopping", async () => {
   const lock = fakeListenerLock(info("one"));
   await lock.recordActivity({ lastEventAt: "a" });
-  await lock.recordActivity({ lastError: "b" });
+  await lock.recordActivity({ lastError: { at: "t", message: "b" } });
   await lock.release(info("one"));
-  assert.deepEqual(await lock.readState(), { status: "stopped", activity: { lastEventAt: "a", lastError: "b" } });
+  assert.deepEqual(await lock.readState(), { status: "stopped", activity: { lastEventAt: "a", lastError: { at: "t", message: "b" } } });
 });
 
 test("stopHolder frees the lock with the scripted answer", async () => {

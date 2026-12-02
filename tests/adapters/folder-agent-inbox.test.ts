@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { link, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -77,6 +77,31 @@ test("finishInterruptedWrites never touches a setup's agent.json mid-write", asy
   await inbox.saveAgent(AGENT, signal);
   await inbox.finishInterruptedWrites(signal);
   assert.deepEqual((await readdir(join(root, AGENT.id))).sort(), ["agent.json", "queue", "seen", "taken", "tmp"]);
+});
+
+test("a saveAgent whose rename fails leaves no agent.json temp file behind", async () => {
+  const { inbox, root } = await freshInbox();
+  await inbox.saveAgent(AGENT, signal);
+  await rm(join(root, AGENT.id, "agent.json"));
+  await mkdir(join(root, AGENT.id, "agent.json", "blocker"), { recursive: true }); // renaming onto a non-empty folder fails
+  await assert.rejects(inbox.saveAgent(AGENT, signal));
+  assert.deepEqual((await readdir(join(root, AGENT.id))).filter((name) => name.endsWith(".tmp")), []);
+});
+
+test("finishInterruptedWrites deletes a crash's old agent.json temp, never a fresh one a setup may be writing", async () => {
+  const { inbox, root } = await freshInbox();
+  await inbox.saveAgent(AGENT, signal);
+  const old = join(root, AGENT.id, "agent.json.0badc0de.tmp");
+  const fresh = join(root, AGENT.id, "agent.json.feedf00d.tmp");
+  await writeFile(old, "{cut");
+  await writeFile(fresh, "{half");
+  const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000);
+  await utimes(old, twoMinutesAgo, twoMinutesAgo);
+  await inbox.finishInterruptedWrites(signal);
+  const left = await readdir(join(root, AGENT.id));
+  assert.ok(!left.includes("agent.json.0badc0de.tmp"), "the old temp is gone");
+  assert.ok(left.includes("agent.json.feedf00d.tmp"), "the fresh temp is left alone");
+  assert.ok(left.includes("agent.json"));
 });
 
 test("a corrupt or wrong-shaped agent.json names its path", async () => {
