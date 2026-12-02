@@ -89,9 +89,10 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
           }
           // Ours only if seen/<key> is this very file: otherwise the key belongs to an earlier event, or the
           // claim never happened and the server, which got no OK, sends the event again.
+          // bigint: NTFS file ids can exceed 2^53, where two numbers could compare equal.
           const [mine, claimed] = await Promise.all([
-            stat(temporary).catch(ifMissing(undefined)),
-            stat(join(folder(id, "seen"), key)).catch(ifMissing(undefined)),
+            stat(temporary, { bigint: true }).catch(ifMissing(undefined)),
+            stat(join(folder(id, "seen"), key), { bigint: true }).catch(ifMissing(undefined)),
           ]);
           if (mine !== undefined && claimed !== undefined && mine.ino === claimed.ino) {
             await rename(temporary, join(folder(id, "queue"), name));
