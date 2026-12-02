@@ -5,6 +5,8 @@ import type { ListenerActivity, ListenerInfo, ListenerLock, StopResult } from ".
 export type FakeListenerLock = ListenerLock & {
   calls: (keyof ListenerLock)[];
   holder: ListenerInfo | undefined;
+  stopToken: string | undefined; // what the holder claimed with; core tests check it was passed
+
   activity: ListenerActivity;
   /** What stopHolder answers; on "stopped" or "killed" the holder is cleared, as a real stop would. */
   stopAnswer: StopResult | Error;
@@ -15,15 +17,17 @@ export function fakeListenerLock(holder?: ListenerInfo): FakeListenerLock {
   const lock: FakeListenerLock = {
     calls: [],
     holder,
+    stopToken: undefined,
     activity: {},
     stopAnswer: { status: "stopped" },
     fail: {},
-    async claim(listener) {
+    async claim(listener, stopToken) {
       record("claim");
       if (lock.holder !== undefined && lock.holder.instanceId !== listener.instanceId) {
         return { ok: false, holder: lock.holder };
       }
       lock.holder = listener;
+      lock.stopToken = stopToken;
       return { ok: true };
     },
     async release(listener) {
