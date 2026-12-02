@@ -1,7 +1,7 @@
 // The server boundary: every call core can make to Inbots, and what each returns.
 // Not a plugin point; it keeps HTTP codes, snake_case and zod in http-inbots-api.ts.
 // Wire contract: task-testing/tester-b/cli-auth/contract.md rev 4; the agent and delivery calls follow the
-// listen design page until their contract lands.
+// server's listen endpoints page (Q55MHToUx246EtEZbZfY8s) until contract rev 5 lands.
 import type { Agent } from "./agent.ts";
 
 export interface InbotsApi {
@@ -12,13 +12,14 @@ export interface InbotsApi {
   // Never retried by anyone: once the request may have reached the server, a retry can only get a 409.
   createAgent(token: string, request: CreateAgentRequest, signal: AbortSignal): Promise<ApiResult<AgentCreation>>;
   // The server scopes agents by workspace, so each agent call names it; its name fills Agent.workspace.
+  // Archived agents are left out.
   listAgents(token: string, workspace: AgentWorkspace, signal: AbortSignal): Promise<ApiResult<Agent[]>>;
-  getAgent(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentLookup>>;
-  getWebhookSecret(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<WebhookSecretLookup>>;
-  // url null turns the webhook off. Must never change the signing secret.
-  setAgentWebhook(token: string, workspace: AgentWorkspace, agentId: string, url: string | null, signal: AbortSignal): Promise<ApiResult<WebhookUpdate>>;
+  // Points the webhook at url and returns the agent's signing secret, which the server never changes.
+  setWebhook(token: string, workspace: AgentWorkspace, agentId: string, url: string, signal: AbortSignal): Promise<ApiResult<WebhookSet>>;
+  // Clears the webhook only while it still points at ifUrl; the server does the compare-and-set.
+  clearWebhook(token: string, workspace: AgentWorkspace, agentId: string, ifUrl: string, signal: AbortSignal): Promise<ApiResult<WebhookClear>>;
   // Never retried, like createAgent: once sent, the old key may already be dead.
-  issueAgentKey(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentKeyIssue>>;
+  rotateAgentKey(token: string, workspace: AgentWorkspace, agentId: string, signal: AbortSignal): Promise<ApiResult<AgentKeyRotation>>;
   // Carries the agent's own key, not the CLI token.
   markDelivered(agentKey: string, deliveryId: string, signal: AbortSignal): Promise<ApiResult<DeliveryMark>>;
 }
@@ -30,7 +31,7 @@ export type ApiResult<T> = { ok: true; data: T } | { ok: false; failure: ApiFail
 // rejected: a 4xx the adapter doesn't map to a domain status.
 // malformed: a body that doesn't match the contract.
 // sign_in_invalid: a 401 on a call carrying the CLI token; the user signs in again.
-// outcome_unknown: createAgent and issueAgentKey only. The request may have reached the server (a 5xx, a timeout, an
+// outcome_unknown: createAgent and rotateAgentKey only. The request may have reached the server (a 5xx, a timeout, an
 //   unreadable 2xx, or Ctrl-C after sending, with reason "cancelled"), so the agent or new key may exist.
 export type ApiFailure = {
   type: "unavailable" | "rejected" | "malformed" | "sign_in_invalid" | "outcome_unknown";
@@ -69,14 +70,13 @@ export type AgentCreation =
 
 export type AgentWorkspace = Agent["workspace"];
 
-export type AgentLookup = { status: "found"; agent: Agent } | { status: "not_found" }; // 404
+// refused: a 400, for a bad URL or an archived agent; message is the server's, as is.
+export type WebhookSet = { status: "set"; secret: string } | { status: "not_found" } | { status: "refused"; message: string };
 
-// not_set: the agent has no signing secret on the server, so no event of its can be checked.
-export type WebhookSecretLookup = { status: "found"; secret: string } | { status: "not_set" } | { status: "not_found" };
+// pointed_elsewhere: the webhook was empty or pointed at another URL, so it was left alone.
+export type WebhookClear = { status: "cleared" } | { status: "pointed_elsewhere" } | { status: "not_found" };
 
-export type WebhookUpdate = { status: "updated" } | { status: "not_found" };
-
-export type AgentKeyIssue = { status: "issued"; apiKey: string } | { status: "not_found" };
+export type AgentKeyRotation = { status: "issued"; apiKey: string } | { status: "not_found" } | { status: "refused"; message: string };
 
 // key_rejected: a 401 on the agent key. Not sign_in_invalid, which sends the user to auth login.
 // ponytail: no already_marked; the server answers 200 for a repeat, so marked covers it.

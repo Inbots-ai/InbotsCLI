@@ -3,11 +3,10 @@
 import type { Agent } from "../../src/ports/agent.ts";
 import type {
   AgentCreation,
-  AgentKeyIssue,
-  AgentLookup,
+  AgentKeyRotation,
   DeliveryMark,
-  WebhookSecretLookup,
-  WebhookUpdate,
+  WebhookClear,
+  WebhookSet,
   ApiResult,
   CliTokenRevocation,
   DeviceLogin,
@@ -26,10 +25,9 @@ export type InbotsApiScript = {
   listWorkspaces?: ScriptedAnswer<Workspace[]>[];
   createAgent?: ScriptedAnswer<AgentCreation>[];
   listAgents?: ScriptedAnswer<Agent[]>[];
-  getAgent?: ScriptedAnswer<AgentLookup>[];
-  getWebhookSecret?: ScriptedAnswer<WebhookSecretLookup>[];
-  setAgentWebhook?: ScriptedAnswer<WebhookUpdate>[];
-  issueAgentKey?: ScriptedAnswer<AgentKeyIssue>[];
+  setWebhook?: ScriptedAnswer<WebhookSet>[];
+  clearWebhook?: ScriptedAnswer<WebhookClear>[];
+  rotateAgentKey?: ScriptedAnswer<AgentKeyRotation>[];
   markDelivered?: ScriptedAnswer<DeliveryMark>[];
 };
 
@@ -49,10 +47,9 @@ export function fakeInbotsApi(script: InbotsApiScript = {}): FakeInbotsApi {
     listWorkspaces: 0,
     createAgent: 0,
     listAgents: 0,
-    getAgent: 0,
-    getWebhookSecret: 0,
-    setAgentWebhook: 0,
-    issueAgentKey: 0,
+    setWebhook: 0,
+    clearWebhook: 0,
+    rotateAgentKey: 0,
     markDelivered: 0,
   };
 
@@ -72,10 +69,9 @@ export function fakeInbotsApi(script: InbotsApiScript = {}): FakeInbotsApi {
     listWorkspaces: (token, signal) => answer("listWorkspaces", token, script.listWorkspaces, signal),
     createAgent: (_token, request, signal) => answer("createAgent", JSON.stringify(request), script.createAgent, signal),
     listAgents: (_token, workspace, signal) => answer("listAgents", workspace.id, script.listAgents, signal),
-    getAgent: (_token, _workspace, agentId, signal) => answer("getAgent", agentId, script.getAgent, signal),
-    getWebhookSecret: (_token, _workspace, agentId, signal) => answer("getWebhookSecret", agentId, script.getWebhookSecret, signal),
-    setAgentWebhook: (_token, _workspace, agentId, url, signal) => answer("setAgentWebhook", `${agentId} ${url}`, script.setAgentWebhook, signal),
-    issueAgentKey: (_token, _workspace, agentId, signal) => answer("issueAgentKey", agentId, script.issueAgentKey, signal),
+    setWebhook: (_token, _workspace, agentId, url, signal) => answer("setWebhook", `${agentId} ${url}`, script.setWebhook, signal),
+    clearWebhook: (_token, _workspace, agentId, ifUrl, signal) => answer("clearWebhook", `${agentId} ${ifUrl}`, script.clearWebhook, signal),
+    rotateAgentKey: (_token, _workspace, agentId, signal) => answer("rotateAgentKey", agentId, script.rotateAgentKey, signal),
     markDelivered: (_agentKey, deliveryId, signal) => answer("markDelivered", deliveryId, script.markDelivered, signal),
   };
 }
