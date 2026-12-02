@@ -117,6 +117,13 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
       if (await waitUntil(async () => !(await heldBy(holder.instanceId)), stopWaitMs, signal)) {
         return { status: "stopped" };
       }
+      // The pid may have been reused since the wait began: kill only a process that still answers as this
+      // listener. Anything else means the listener is gone, so its lock is stale.
+      if (!(await isAlive(holder))) {
+        if (await heldBy(holder.instanceId)) await unlink(lockPath).catch(ifMissing(undefined));
+        debug("lock.stop_gone", { pid: holder.pid });
+        return { status: "stopped" };
+      }
       try {
         process.kill(holder.pid, "SIGKILL");
       } catch (error) {

@@ -164,6 +164,22 @@ test("a holder that doesn't stop in time is killed and its lock taken over", asy
   debug.assertNoSecrets([TOKEN]);
 });
 
+test("a holder whose pid now belongs to something else is never killed: its lock is just stale", async (t) => {
+  const { lock } = await setUp(t, 300);
+  // A live process of this user that isn't a listener: it has the pid, but no control port answers for it.
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+  t.after(() => void unrelated.kill("SIGKILL"));
+  const control = await controlServer(t, "gone");
+  const holder = info("gone", control.port, unrelated.pid);
+  await lock.claim(holder, TOKEN);
+  // The listener's control server answered at claim time; now it has gone and the pid is someone else's.
+  const deadPort = await controlServer(t, "someone-else");
+  assert.deepEqual(await lock.stopHolder({ ...holder, controlPort: deadPort.port }, signal), { status: "stopped" });
+  assert.equal(unrelated.exitCode, null, "the unrelated process is still running");
+  assert.equal(unrelated.signalCode, null);
+  assert.equal((await lock.readState()).status, "stopped");
+});
+
 test("stopping a holder that already left is a clean stop", async (t) => {
   const { lock } = await setUp(t);
   assert.deepEqual(await lock.stopHolder(info("gone", 1), signal), { status: "stopped" });
