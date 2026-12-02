@@ -26,9 +26,9 @@ async function setUp(bodies: string[], marks: ScriptedAnswer<DeliveryMark>[] = [
       return await takeAgentEvents(
         { inbox, api, debug: debug.log },
         { agentId: "a1", agentKey: AGENT_KEY, ...request },
-        (body) => {
-          order.push(`show ${body}`);
-          shown.push(body);
+        async (line) => {
+          order.push(`show ${line}`);
+          shown.push(line);
         },
         signal,
       );
@@ -117,17 +117,15 @@ test("a body that isn't JSON is still shown, and never marked", async () => {
   assert.equal(api.calls.length, 0);
 });
 
-test("if showing fails (the harness closed stdout), the event is neither marked nor finished, so it comes back", async () => {
+test("a write that fails after a delay (EPIPE: the harness closed stdout) leaves the event unmarked and unfinished", async () => {
   const inbox = fakeAgentInbox([BOT]);
   const signal = new AbortController().signal;
   await inbox.queueEvent("a1", "k1", message("d1"), signal);
   const api = fakeInbotsApi({});
-  await assert.rejects(
-    takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, () => {
-      throw new Error("write EPIPE");
-    }, signal),
-    { message: "write EPIPE" },
-  );
+  const failsLater = () => new Promise<void>((_, reject) => setTimeout(() => reject(new Error("write EPIPE")), 10));
+  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, failsLater, signal), {
+    message: "write EPIPE",
+  });
   assert.equal(api.calls.length, 0, "never marked delivered");
   assert.equal(inbox.taken.size, 1, "left in taken/, so returnStuckEvents puts it back");
 });
@@ -145,8 +143,29 @@ test("Ctrl-C while marking rejects with AbortError and leaves the shown event in
       },
     ],
   });
-  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, () => {}, controller.signal), {
+  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, async () => {}, controller.signal), {
     name: "AbortError",
   });
   assert.equal(inbox.taken.size, 1);
+});
+
+test("marking waits for the write to finish: a slow show is still shown before it is marked", async () => {
+  const inbox = fakeAgentInbox([BOT]);
+  const signal = new AbortController().signal;
+  await inbox.queueEvent("a1", "k1", message("d1"), signal);
+  const order: string[] = [];
+  const api = fakeInbotsApi({ markDelivered: [marked] });
+  const mark = api.markDelivered;
+  api.markDelivered = (key, id, s) => (order.push("mark"), mark(key, id, s));
+  const slowShow = () => new Promise<void>((resolve) => setTimeout(() => (order.push("flushed"), resolve()), 10));
+  await takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, slowShow, signal);
+  assert.deepEqual(order, ["flushed", "mark"]);
+});
+
+test("each event is shown as one line: pretty-printed JSON is compacted, and other line breaks are escaped", async () => {
+  const pretty = JSON.stringify(JSON.parse(message("d1")), null, 2);
+  const { shown, run } = await setUp([pretty, "line one\nline two"], [marked]);
+  await run();
+  assert.deepEqual(shown, [message("d1"), "line one\\nline two"]);
+  assert.ok(shown.every((line) => !line.includes("\n")));
 });

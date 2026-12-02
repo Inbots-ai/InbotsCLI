@@ -23,11 +23,15 @@ export type NotMarked = { deliveryId: string; reason: "no_agent_key" | "key_reje
 
 export type TakeAgentEventsOutcome = { status: "done"; shown: number; notMarked: NotMarked[] } | { status: "not_set_up" };
 
-/** show writes one event, as received, to the harness; it must finish before this returns to mark it. */
+/**
+ * show writes one line (no newline in it) to the harness and resolves once the write is flushed, or
+ * rejects if it fails. A write to a closed pipe doesn't throw at once, so a sync show would let an event be
+ * marked delivered that the harness never got.
+ */
 export async function takeAgentEvents(
   ports: TakeAgentEventsPorts,
   request: TakeAgentEventsRequest,
-  show: (eventJson: string) => void,
+  show: (eventLine: string) => Promise<void>,
   signal: AbortSignal,
 ): Promise<TakeAgentEventsOutcome> {
   const agents = await ports.inbox.loadAgents(signal);
@@ -39,7 +43,7 @@ export async function takeAgentEvents(
   for (;;) {
     const event = await ports.inbox.takeNextEvent(request.agentId, signal);
     if (event === undefined) break;
-    show(event.body);
+    await show(oneLine(event.body));
     shown++;
 
     const deliveryId = messageDeliveryId(event.body);
@@ -63,6 +67,16 @@ export async function takeAgentEvents(
 
   ports.debug("events.taken", { agent_id: request.agentId, shown, not_marked: notMarked.length });
   return { status: "done", shown, notMarked };
+}
+
+// The harness reads JSON lines, so a pretty-printed body would break its parser. Anything that isn't JSON
+// is passed through with its line breaks escaped: it's still shown, and it is never marked.
+function oneLine(body: string): string {
+  try {
+    return JSON.stringify(JSON.parse(body));
+  } catch {
+    return body.replace(/\r?\n/g, "\\n");
+  }
 }
 
 // Only message.created carries a deliveryId the delivered route accepts; task events have their own kind
