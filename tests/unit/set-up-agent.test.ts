@@ -112,3 +112,44 @@ test("each server failure names the step that broke", async () => {
   const key = setUp({ ...FOUND, issueAgentKey: [{ ok: false, failure }] });
   assert.deepEqual(await key.run({ newKey: true }), { status: "failed", step: "new_key", failure });
 });
+
+test("an agent deleted on the server mid-setup is not_found at the webhook or the new-key step", async () => {
+  const atWebhook = setUp({ ...FOUND, setAgentWebhook: [{ ok: true, data: { status: "not_found" } }] }, { listener: LISTENER });
+  assert.deepEqual(await atWebhook.run({ newKey: true }), { status: "not_found" });
+  assert.ok(!atWebhook.api.calls.some((call) => call.method === "issueAgentKey"));
+  const atKey = setUp({ ...FOUND, issueAgentKey: [{ ok: true, data: { status: "not_found" } }] });
+  assert.deepEqual(await atKey.run({ newKey: true }), { status: "not_found" });
+});
+
+test("an unreadable sign-in is sign_in_unreadable, and nothing is called", async () => {
+  const api = fakeInbotsApi({});
+  const secrets = fakeSecretStore({ [CLI_SIGN_IN_SECRET_NAME]: "not a sign-in" });
+  const outcome = await setUpAgent(
+    { api, secrets, signingSecrets: fakeSecretStore(), inbox: fakeAgentInbox(), lock: fakeListenerLock(), debug: () => {} },
+    { workspaceId: "w1", agent: "research-bot", newKey: true },
+    new AbortController().signal,
+  );
+  assert.equal(outcome.status, "sign_in_unreadable");
+  assert.equal(api.calls.length, 0);
+});
+
+test("Ctrl-C while saving the secret rejects with AbortError instead of reporting not_saved", async () => {
+  const { signingSecrets, run } = setUp(FOUND);
+  const abort = new Error("aborted");
+  abort.name = "AbortError";
+  signingSecrets.fail.write = abort;
+  await assert.rejects(run(), { name: "AbortError" });
+});
+
+test("an inbox that can't be written is not_saved, though the secret was saved; a rerun is safe", async () => {
+  const { inbox, signingSecrets, run } = setUp(FOUND);
+  inbox.fail.saveAgent = new Error("couldn't write ~/.inbots/agents/a1/agent.json (ENOSPC)");
+  assert.deepEqual(await run(), { status: "not_saved", reason: "couldn't write ~/.inbots/agents/a1/agent.json (ENOSPC)" });
+  assert.equal(signingSecrets.secrets.get("agent:a1:webhook"), SIGNING_SECRET);
+});
+
+test("a lock that can't be read fails loudly rather than skipping the webhook", async () => {
+  const { lock, run } = setUp(FOUND);
+  lock.fail.readState = new Error("couldn't read ~/.inbots/listener.lock (EACCES)");
+  await assert.rejects(run(), { message: "couldn't read ~/.inbots/listener.lock (EACCES)" });
+});
