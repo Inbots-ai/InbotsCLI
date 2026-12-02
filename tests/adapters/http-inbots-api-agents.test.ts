@@ -30,26 +30,27 @@ async function withApi(routes: FakeRoutes, use: (api: InbotsApi, server: Awaited
   }
 }
 
+const HOOK = "https://abc.ngrok.app/hooks/a1";
+const CLEAR_PATH = `/api/agents/a1/webhook?ifUrl=${encodeURIComponent(HOOK)}`;
+
 test("each agent call uses its ROUTES row, with the agent or delivery id in the path", async () => {
   await withApi(
     {
       "GET /api/agents": () => ok([]),
-      "GET /api/agents/a1": () => ok(SERVER_AGENT),
-      "GET /api/agents/a1/webhook-secret": () => ok({ webhookSecret: SIGNING_SECRET }),
-      "PATCH /api/agents/a1": () => ok(SERVER_AGENT),
-      "POST /api/agents/a1/api-key": () => ok({ apiKey: NEW_KEY }, 201),
+      "PUT /api/agents/a1/webhook": () => ok({ url: HOOK, secret: SIGNING_SECRET }),
+      [`DELETE ${CLEAR_PATH}`]: () => ok({ cleared: true }),
+      "POST /api/agents/a1/rotate-key": () => ok({ ...SERVER_AGENT, apiKey: NEW_KEY }),
       "POST /api/deliveries/d1/delivered": () => ok({ message: "Marked delivered" }),
     },
     async (api, server) => {
       await api.listAgents(TOKEN, WORKSPACE, signal());
-      await api.getAgent(TOKEN, WORKSPACE, "a1", signal());
-      await api.getWebhookSecret(TOKEN, WORKSPACE, "a1", signal());
-      await api.setAgentWebhook(TOKEN, WORKSPACE, "a1", "https://abc.ngrok.app/hooks/a1", signal());
-      await api.issueAgentKey(TOKEN, WORKSPACE, "a1", signal());
+      await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal());
+      await api.clearWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal());
+      await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal());
       await api.markDelivered(AGENT_KEY, "d1", signal());
       assert.deepEqual(
         server.requests.map((request) => `${request.method} ${request.path}`),
-        ["GET /api/agents", "GET /api/agents/a1", "GET /api/agents/a1/webhook-secret", "PATCH /api/agents/a1", "POST /api/agents/a1/api-key", "POST /api/deliveries/d1/delivered"],
+        ["GET /api/agents", "PUT /api/agents/a1/webhook", `DELETE ${CLEAR_PATH}`, "POST /api/agents/a1/rotate-key", "POST /api/deliveries/d1/delivered"],
       );
     },
   );
@@ -85,49 +86,80 @@ test("listAgents keeps the port's fields, fills workspace from the one asked abo
   });
 });
 
-test("getAgent: 200 is found with the live webhook URL, 404 is not_found, 401 is sign_in_invalid", async () => {
-  const replies = [ok({ ...SERVER_AGENT, webhookUrl: "https://abc/hooks/a1" }), errorReply(404, "Agent not found"), errorReply(401, "Unauthorized")];
-  await withApi({ "GET /api/agents/a1": () => replies.shift() ?? "hang" }, async (api) => {
-    assert.deepEqual(await api.getAgent(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "found", agent: { ...AGENT, webhookUrl: "https://abc/hooks/a1" } } });
-    assert.deepEqual(await api.getAgent(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "not_found" } });
-    const unauthorized = await api.getAgent(TOKEN, WORKSPACE, "a1", signal());
-    assert.equal(!unauthorized.ok && unauthorized.failure.type, "sign_in_invalid");
+test("listAgents leaves out archived agents", async () => {
+  const archived = { ...SERVER_AGENT, id: "a2", archivedAt: "2026-12-01T10:00:00Z" };
+  await withApi({ "GET /api/agents": () => ok([{ ...SERVER_AGENT, archivedAt: null }, archived]) }, async (api) => {
+    assert.deepEqual(await api.listAgents(TOKEN, WORKSPACE, signal()), { ok: true, data: [AGENT] });
   });
 });
 
-test("getWebhookSecret: found, not_set for a null secret, not_found for 404; the secret never reaches a reason or debug line", async () => {
-  const replies = [ok({ webhookSecret: SIGNING_SECRET }), ok({ webhookSecret: null }), errorReply(404, "Agent not found")];
-  await withApi({ "GET /api/agents/a1/webhook-secret": () => replies.shift() ?? "hang" }, async (api) => {
-    assert.deepEqual(await api.getWebhookSecret(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "found", secret: SIGNING_SECRET } });
-    assert.deepEqual(await api.getWebhookSecret(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "not_set" } });
-    assert.deepEqual(await api.getWebhookSecret(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "not_found" } });
+test("setWebhook sends {url}; 200 is set with the secret, 400 refused with the server's message, 404 not_found", async () => {
+  const replies = [ok({ url: HOOK, secret: SIGNING_SECRET }), errorReply(400, "This agent is archived. Restore it first."), errorReply(404, "Agent not found")];
+  await withApi({ "PUT /api/agents/a1/webhook": () => replies.shift() ?? "hang" }, async (api, server) => {
+    assert.deepEqual(await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "set", secret: SIGNING_SECRET } });
+    assert.deepEqual(await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "refused", message: "This agent is archived. Restore it first." } });
+    assert.deepEqual(await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "not_found" } });
+    assert.deepEqual(server.requests[0]?.body, { url: HOOK });
+    assert.equal(server.requests[0]?.headers["inbots-workspace"], "w1");
   });
 });
 
-test("setAgentWebhook sends only webhookUrl (null turns it off); 2xx is updated and 404 is not_found", async () => {
-  const replies = [ok(SERVER_AGENT), ok(SERVER_AGENT), errorReply(404, "Agent not found")];
-  await withApi({ "PATCH /api/agents/a1": () => replies.shift() ?? "hang" }, async (api, server) => {
-    assert.deepEqual(await api.setAgentWebhook(TOKEN, WORKSPACE, "a1", "https://abc/hooks/a1", signal()), { ok: true, data: { status: "updated" } });
-    assert.deepEqual(await api.setAgentWebhook(TOKEN, WORKSPACE, "a1", null, signal()), { ok: true, data: { status: "updated" } });
-    assert.deepEqual(await api.setAgentWebhook(TOKEN, WORKSPACE, "a1", null, signal()), { ok: true, data: { status: "not_found" } });
-    assert.deepEqual(server.requests.map((request) => request.body), [{ webhookUrl: "https://abc/hooks/a1" }, { webhookUrl: null }, { webhookUrl: null }]);
+test("setWebhook with a 200 but no secret is malformed, and the reason holds no secret", async () => {
+  await withApi({ "PUT /api/agents/a1/webhook": () => ok({ url: HOOK, secret: "" }) }, async (api) => {
+    const result = await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal());
+    assert.equal(!result.ok && result.failure.type, "malformed");
   });
 });
 
-test("issueAgentKey: issued with the new key, 404 not_found; a 5xx, a timeout or an unreadable 2xx is outcome_unknown", async () => {
-  const replies: FakeReply[] = [ok({ apiKey: NEW_KEY }, 201), errorReply(404, "Agent not found"), errorReply(502, "Bad gateway"), ok({}, 201), "hang"];
+test("clearWebhook puts ifUrl in the query; cleared true/false map to cleared/pointed_elsewhere, 404 to not_found", async () => {
+  const replies = [ok({ cleared: true }), ok({ cleared: false }), errorReply(404, "Agent not found")];
+  await withApi({ [`DELETE ${CLEAR_PATH}`]: () => replies.shift() ?? "hang" }, async (api, server) => {
+    assert.deepEqual(await api.clearWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "cleared" } });
+    assert.deepEqual(await api.clearWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "pointed_elsewhere" } });
+    assert.deepEqual(await api.clearWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()), { ok: true, data: { status: "not_found" } });
+    assert.equal(server.requests[0]?.body, undefined, "no DELETE body");
+  });
+});
+
+test("rotateAgentKey: issued from create's shape, 400 refused, 404 not_found; a 5xx, a timeout or an unreadable 2xx is outcome_unknown", async () => {
+  const replies: FakeReply[] = [
+    ok({ ...SERVER_AGENT, apiKey: NEW_KEY }),
+    errorReply(400, "This agent is archived"),
+    errorReply(404, "Agent not found"),
+    errorReply(502, "Bad gateway"),
+    ok({}),
+    "hang",
+  ];
   await withApi(
-    { "POST /api/agents/a1/api-key": () => replies.shift() ?? "hang" },
+    { "POST /api/agents/a1/rotate-key": () => replies.shift() ?? "hang" },
     async (api, server) => {
-      assert.deepEqual(await api.issueAgentKey(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "issued", apiKey: NEW_KEY } });
-      assert.deepEqual(await api.issueAgentKey(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "not_found" } });
+      assert.deepEqual(await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "issued", apiKey: NEW_KEY } });
+      assert.deepEqual(await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "refused", message: "This agent is archived" } });
+      assert.deepEqual(await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal()), { ok: true, data: { status: "not_found" } });
       for (let i = 0; i < 3; i++) {
-        const lost = await api.issueAgentKey(TOKEN, WORKSPACE, "a1", signal());
+        const lost = await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal());
         assert.equal(!lost.ok && lost.failure.type, "outcome_unknown");
       }
-      assert.equal(server.requests.length, 5, "never retried");
+      assert.equal(server.requests.length, 6, "never retried");
+      assert.equal(server.requests[0]?.body, undefined, "no body");
     },
     50,
+  );
+});
+
+test("a 401 on any CLI-token agent call is sign_in_invalid", async () => {
+  const unauthorized = () => errorReply(401, "Unauthorized");
+  await withApi(
+    { "PUT /api/agents/a1/webhook": unauthorized, [`DELETE ${CLEAR_PATH}`]: unauthorized, "POST /api/agents/a1/rotate-key": unauthorized },
+    async (api) => {
+      for (const result of [
+        await api.setWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()),
+        await api.clearWebhook(TOKEN, WORKSPACE, "a1", HOOK, signal()),
+        await api.rotateAgentKey(TOKEN, WORKSPACE, "a1", signal()),
+      ]) {
+        assert.equal(!result.ok && result.failure.type, "sign_in_invalid");
+      }
+    },
   );
 });
 
