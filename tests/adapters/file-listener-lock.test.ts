@@ -96,6 +96,17 @@ test("an unreadable lock file (a crash mid-write) is stale", async (t) => {
   assert.deepEqual(await lock.claim(info("new", 1), TOKEN), { ok: true });
 });
 
+test("starts racing each other: exactly one wins", async (t) => {
+  for (let round = 0; round < 10; round++) {
+    const { lock } = await setUp(t);
+    const controls = await Promise.all([controlServer(t, "one"), controlServer(t, "two"), controlServer(t, "three")]);
+    const results = await Promise.all(
+      controls.map((control, i) => lock.claim(info(["one", "two", "three"][i] ?? "", control.port), TOKEN)),
+    );
+    assert.equal(results.filter((result) => result.ok).length, 1, `round ${round}: ${JSON.stringify(results)}`);
+  }
+});
+
 test("release removes only this listener's lock", async (t) => {
   const { lock } = await setUp(t);
   const control = await controlServer(t, "one");
@@ -115,6 +126,15 @@ test("activity is merged, kept across restarts, and read back with the state", a
     status: "stopped",
     activity: { lastEventAt: "2026-12-02T01:00:00.000Z", lastError: "no signing secret for research-bot" },
   });
+});
+
+test("20 activity records at once all land, with no temp file left behind", async (t) => {
+  const { lock, dir } = await setUp(t);
+  await Promise.all(Array.from({ length: 20 }, (_, i) => lock.recordActivity({ lastEventAt: `event ${i}` })));
+  const { activity } = await lock.readState();
+  assert.match(activity.lastEventAt ?? "", /^event \d+$/);
+  const { readdir } = await import("node:fs/promises");
+  assert.deepEqual(await readdir(dir), ["listener.json"]);
 });
 
 test("stopHolder asks over the control port with the lock's token, and the holder's release is a clean stop", async (t) => {

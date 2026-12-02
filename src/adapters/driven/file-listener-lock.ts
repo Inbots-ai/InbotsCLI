@@ -2,7 +2,8 @@
 // with O_EXCL so only one start can win), and ~/.inbots/listener.json holds what the listener last did.
 // "Alive" needs two things, because a pid can be reused after a crash: the pid runs, and the control port
 // written in the lock answers GET /listener with the lock's instanceId.
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DebugLog } from "../../ports/debug-log.ts";
@@ -11,6 +12,7 @@ import type { ListenerActivity, ListenerInfo, ListenerLock } from "../../ports/l
 const FOLDER_MODE = 0o700;
 const FILE_MODE = 0o600;
 const PROBE_TIMEOUT_MS = 1000;
+const PROBE_ATTEMPTS = 2; // a busy event loop or a laptop waking can miss one probe
 const STOP_WAIT_MS = 10_000;
 const POLL_MS = 100;
 
@@ -38,13 +40,19 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
     }
   }
 
+  // Written whole to a temp file, then linked into place: link fails if the lock exists, and the lock is
+  // never seen half-written (an O_EXCL create is empty for a moment, and a second start would call that stale).
   async function create(file: LockFile): Promise<boolean> {
+    const temporary = `${lockPath}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(temporary, JSON.stringify(file), { mode: FILE_MODE });
     try {
-      await writeFile(lockPath, JSON.stringify(file), { flag: "wx", mode: FILE_MODE });
+      await link(temporary, lockPath);
       return true;
     } catch (error) {
       if (isCode(error, "EEXIST")) return false;
       throw error;
+    } finally {
+      await unlink(temporary).catch(ifMissing(undefined));
     }
   }
 
@@ -88,7 +96,7 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
     async recordActivity(update) {
       await mkdir(dir, { recursive: true, mode: FOLDER_MODE });
       const merged = { ...(await readActivity()), ...update };
-      const temporary = `${activityPath}.${process.pid}.tmp`;
+      const temporary = `${activityPath}.${randomBytes(4).toString("hex")}.tmp`; // events arrive at once
       await writeFile(temporary, JSON.stringify(merged), { mode: FILE_MODE });
       await rename(temporary, activityPath);
     },
@@ -148,15 +156,19 @@ export function createFileListenerLock(options: { dir: string; debug: DebugLog; 
 
 async function isAlive(listener: ListenerInfo): Promise<boolean> {
   if (!isRunning(listener.pid)) return false;
-  try {
-    const response = await fetch(`http://127.0.0.1:${listener.controlPort}/listener`, {
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
-    const body = (await response.json()) as { instanceId?: unknown };
-    return response.ok && body.instanceId === listener.instanceId;
-  } catch {
-    return false;
+  for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${listener.controlPort}/listener`, {
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      });
+      const body = (await response.json()) as { instanceId?: unknown };
+      // A wrong id is a reused pid or port, which a retry can't change.
+      return response.ok && body.instanceId === listener.instanceId;
+    } catch {
+      // no answer: try once more before calling it dead
+    }
   }
+  return false;
 }
 
 function isRunning(pid: number): boolean {
