@@ -12,13 +12,14 @@ const info = (instanceId: string): ListenerInfo => ({
   controlPort: 50000,
   url: "https://abc.example",
   startedAt: "2026-12-02T00:00:00.000Z",
-  stopToken: "t".repeat(64),
 });
+const TOKEN = "t".repeat(64);
 
-test("a second listener is refused and told who holds the lock", async () => {
+test("a second listener is refused and told who holds the lock, without its stop token", async () => {
   const lock = fakeListenerLock();
-  assert.deepEqual(await lock.claim(info("one")), { ok: true });
-  assert.deepEqual(await lock.claim(info("two")), { ok: false, holder: info("one") });
+  assert.deepEqual(await lock.claim(info("one"), TOKEN), { ok: true });
+  assert.equal(lock.stopToken, TOKEN);
+  assert.deepEqual(await lock.claim(info("two"), TOKEN), { ok: false, holder: info("one") });
 });
 
 test("release by another listener leaves the lock alone", async () => {
@@ -41,5 +42,5 @@ test("stopHolder frees the lock with the scripted answer", async () => {
   const lock = fakeListenerLock(info("one"));
   lock.stopAnswer = { status: "killed" };
   assert.deepEqual(await lock.stopHolder(info("one"), signal), { status: "killed" });
-  assert.deepEqual(await lock.claim(info("two")), { ok: true });
+  assert.deepEqual(await lock.claim(info("two"), TOKEN), { ok: true });
 });

@@ -1,5 +1,8 @@
 // Takes AgentInbox's place in core tests: in memory, records its calls and can be told to fail. It passes
 // the same contract suite as folder-agent-inbox (tests/unit/fake-agent-inbox.test.ts).
+// Like the folder's file times, takenAt and seen are stamped with the real clock (Date.now()), while
+// returnStuckEvents and deleteOldSeen compare with the `now` passed in: pass Date.now() + an age, or use
+// mock.timers. A fixed past `now` makes everything look new.
 import type { Agent } from "../../src/ports/agent.ts";
 import type { AgentInbox, TakenEvent } from "../../src/ports/agent-inbox.ts";
 
