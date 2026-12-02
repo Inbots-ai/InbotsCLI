@@ -39,8 +39,9 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       signal.throwIfAborted();
       const agents: Agent[] = [];
       for (const id of await agentIds()) {
-        const text = await readFile(join(folder(id), "agent.json"), "utf8").catch(ifMissing(undefined));
-        if (text !== undefined) agents.push(JSON.parse(text) as Agent);
+        const path = join(folder(id), "agent.json");
+        const text = await readFile(path, "utf8").catch(ifMissing(undefined));
+        if (text !== undefined) agents.push(parseAgent(text, path));
       }
       debug("inbox.load", { agents: agents.length });
       return agents;
@@ -50,7 +51,8 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       signal.throwIfAborted();
       if (!SAFE_NAME.test(agent.id)) throw new Error(`agent id "${agent.id}" can't be used as a folder name`);
       for (const sub of FOLDERS) await mkdir(folder(agent.id, sub), { recursive: true, mode: FOLDER_MODE });
-      const temporary = join(folder(agent.id, "tmp"), `agent.json.${randomBytes(4).toString("hex")}`);
+      // Beside agent.json, not in tmp/: tmp/ is for events, and finishInterruptedWrites empties it.
+      const temporary = join(folder(agent.id), `agent.json.${randomBytes(4).toString("hex")}.tmp`);
       await writeFile(temporary, JSON.stringify(agent, null, 2), { mode: FILE_MODE });
       await rename(temporary, join(folder(agent.id), "agent.json"));
       debug("inbox.save_agent", { agent: agent.id });
@@ -81,7 +83,7 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
         for (const name of await names(folder(id, "tmp"))) {
           const key = name.slice(name.indexOf(".") + 1);
           const temporary = join(folder(id, "tmp"), name);
-          if (name.startsWith("agent.json.") || !SAFE_NAME.test(key)) {
+          if (!SAFE_NAME.test(key)) {
             await unlink(temporary).catch(ifMissing(undefined));
             continue;
           }
@@ -169,6 +171,26 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
     debug("inbox.queue", { agent: agentId, result: result.status });
     return result;
   }
+}
+
+// A hand-edited or cut-off agent.json must name its path, or the user can't tell which file to fix.
+function parseAgent(text: string, path: string): Agent {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`couldn't read ${path} (${(error as Error).message}); run inbots agent setup again`);
+  }
+  const agent = value as Partial<Agent> | null;
+  const isAgent =
+    typeof agent?.id === "string" &&
+    typeof agent.username === "string" &&
+    (agent.description === null || typeof agent.description === "string") &&
+    typeof agent.workspace?.id === "string" &&
+    typeof agent.workspace.name === "string" &&
+    (agent.webhookUrl === null || typeof agent.webhookUrl === "string");
+  if (!isAgent) throw new Error(`couldn't read ${path} (not an agent); run inbots agent setup again`);
+  return agent as Agent;
 }
 
 // Sorts by time, then by order within this process, then randomly across processes.

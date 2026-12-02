@@ -72,6 +72,22 @@ test("folders are 0700 and event files 0600, readable by this user only", { skip
   assert.equal((await stat(join(root, AGENT.id, "agent.json"))).mode & 0o777, 0o600);
 });
 
+test("finishInterruptedWrites never touches a setup's agent.json mid-write", async () => {
+  const { inbox, root } = await freshInbox();
+  await inbox.saveAgent(AGENT, signal);
+  await inbox.finishInterruptedWrites(signal);
+  assert.deepEqual((await readdir(join(root, AGENT.id))).sort(), ["agent.json", "queue", "seen", "taken", "tmp"]);
+});
+
+test("a corrupt or wrong-shaped agent.json names its path", async () => {
+  const { inbox, root } = await freshInbox();
+  await inbox.saveAgent(AGENT, signal);
+  await writeFile(join(root, AGENT.id, "agent.json"), "{cut off");
+  await assert.rejects(inbox.loadAgents(signal), (error: Error) => error.message.includes(join(root, AGENT.id, "agent.json")));
+  await writeFile(join(root, AGENT.id, "agent.json"), JSON.stringify({ id: AGENT.id }));
+  await assert.rejects(inbox.loadAgents(signal), /not an agent/);
+});
+
 test("a missing agents folder means no agents, not an error", async () => {
   const { inbox } = await freshInbox();
   assert.deepEqual(await inbox.loadAgents(signal), []);
