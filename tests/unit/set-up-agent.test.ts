@@ -153,3 +153,9 @@ test("a lock that can't be read fails loudly rather than skipping the webhook", 
   lock.fail.readState = new Error("couldn't read ~/.inbots/listener.lock (EACCES)");
   await assert.rejects(run(), { message: "couldn't read ~/.inbots/listener.lock (EACCES)" });
 });
+
+test("an agent deleted between the list and the secret is not_found, and nothing is saved", async () => {
+  const { signingSecrets, inbox, run } = setUp({ ...FOUND, getWebhookSecret: [{ ok: true, data: { status: "not_found" } }] });
+  assert.deepEqual(await run(), { status: "not_found" });
+  assert.equal(signingSecrets.calls.length + inbox.calls.length, 0);
+});

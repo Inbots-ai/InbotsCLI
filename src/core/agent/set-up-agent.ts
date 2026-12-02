@@ -63,6 +63,8 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
     return { status: "not_saved", reason: error instanceof Error ? error.message : String(error) };
   }
 
+  // saveAgent before readState: a listener that claims the lock after this read loads its agents after the
+  // save, so it turns this webhook on itself. Swapping the two would let an agent fall between them.
   let webhook: "on" | "listener_not_running" = "listener_not_running";
   const listener = await ports.lock.readState();
   if (listener.status === "running") {
