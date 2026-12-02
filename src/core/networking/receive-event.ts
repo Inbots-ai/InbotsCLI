@@ -27,28 +27,41 @@ export type ReceiveResult =
   | { status: "bad_signature" };
 
 export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEvent, signal: AbortSignal): Promise<ReceiveResult> {
-  const agent = await ports.inbox.loadAgent(event.agentId, signal);
-  if (agent === undefined) return done({ status: "unknown_agent" });
-
-  const stored = await ports.signingSecrets.read(signingSecretName(agent.id), signal);
-  if (stored === undefined) {
-    await note({
-      lastError: `No signing secret for ${agent.username} on this machine; run inbots agent setup ${agent.username} --workspace ${agent.workspace.id}`,
-    });
-    return done({ status: "secret_missing" });
-  }
-  if (!signatureMatches(stored.secret, event.body, event.signature)) {
-    await note({ lastError: `An event for ${agent.username} had a bad signature and was refused` });
-    return done({ status: "bad_signature" });
+  try {
+    return await check();
+  } catch (error) {
+    // A throw (a corrupt agent.json, an unreadable credentials.json, a full disk) makes the hook server answer
+    // 5xx and Inbots retries, so nothing is lost; noting it keeps listen status from looking healthy meanwhile.
+    if (!(error instanceof Error && error.name === "AbortError")) {
+      await note({ lastError: `Couldn't take an event for agent ${event.agentId}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+    throw error;
   }
 
-  const key = createHash("sha256").update(event.body).digest("hex");
-  const queued = await ports.inbox.queueEvent(agent.id, key, event.body, signal);
-  // The agent was removed between the two reads: same answer as never set up.
-  if (queued.status === "unknown_agent") return done({ status: "unknown_agent" });
-  if (queued.status === "duplicate") return done({ status: "duplicate" });
-  await note({ lastEventAt: new Date().toISOString() });
-  return done({ status: "accepted" });
+  async function check(): Promise<ReceiveResult> {
+    const agent = await ports.inbox.loadAgent(event.agentId, signal);
+    if (agent === undefined) return done({ status: "unknown_agent" });
+
+    const stored = await ports.signingSecrets.read(signingSecretName(agent.id), signal);
+    if (stored === undefined) {
+      await note({
+        lastError: `No signing secret for ${agent.username} on this machine; run inbots agent setup ${agent.username} --workspace ${agent.workspace.id}`,
+      });
+      return done({ status: "secret_missing" });
+    }
+    if (!signatureMatches(stored.secret, event.body, event.signature)) {
+      await note({ lastError: `An event for ${agent.username} had a bad signature and was refused` });
+      return done({ status: "bad_signature" });
+    }
+
+    const key = createHash("sha256").update(event.body).digest("hex");
+    const queued = await ports.inbox.queueEvent(agent.id, key, event.body, signal);
+    // The agent was removed between the two reads: same answer as never set up.
+    if (queued.status === "unknown_agent") return done({ status: "unknown_agent" });
+    if (queued.status === "duplicate") return done({ status: "duplicate" });
+    await note({ lastEventAt: new Date().toISOString() });
+    return done({ status: "accepted" });
+  }
 
   function done(result: ReceiveResult): ReceiveResult {
     ports.debug("listen.event", { agent_id: event.agentId, result: result.status });

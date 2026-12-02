@@ -97,8 +97,15 @@ test("failing to record activity never refuses an event that is already queued",
   assert.ok(debug.events.some((e) => e.event === "listen.activity_failed"));
 });
 
-test("a queue that fails to write rejects, so the hook server answers an error and Inbots retries", async () => {
-  const { inbox, receive } = setUp();
-  inbox.fail.queueEvent = new Error("disk full");
-  await assert.rejects(receive({}), { message: "disk full" });
+test("a throw rejects (the hook server answers 5xx, Inbots retries) and lastError names the agent and the reason", async () => {
+  for (const method of ["loadAgent", "queueEvent"] as const) {
+    const { inbox, lock, receive } = setUp();
+    inbox.fail[method] = new Error("disk full");
+    await assert.rejects(receive({}), { message: "disk full" }, method);
+    assert.equal(lock.activity.lastError, "Couldn't take an event for agent a1: disk full", method);
+  }
+  const { signingSecrets, lock, receive } = setUp();
+  signingSecrets.fail.read = new Error("Can't read ~/.inbots/credentials.json.");
+  await assert.rejects(receive({}));
+  assert.match(lock.activity.lastError ?? "", /agent a1: Can't read/);
 });

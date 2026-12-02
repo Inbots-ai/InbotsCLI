@@ -235,6 +235,43 @@ test("Ctrl-C partway through turning webhooks on: the loop stops, every webhook 
   assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
 });
 
+test("loadAgents throws at start: rejects, both servers closed, lock released", async () => {
+  const t = setUp([agent("a1")], {});
+  t.inbox.fail.loadAgents = new Error("~/.inbots/agents/a1/agent.json isn't valid JSON");
+  await assert.rejects(t.run(), { message: /agent\.json/ });
+  assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
+  assert.equal(t.lock.holder, undefined);
+});
+
+test("--force whose second claim still fails (another start won the race): already_running, control closed", async () => {
+  const holder: ListenerInfo = { instanceId: "old", pid: 1, port: 7777, controlPort: 40000, url: URL, startedAt: "2026-12-02T00:00:00.000Z" };
+  const racer: ListenerInfo = { ...holder, instanceId: "racer" };
+  const t = setUp([], {}, { holder });
+  const stopHolder = t.lock.stopHolder;
+  t.lock.stopHolder = async (h, s) => {
+    const result = await stopHolder(h, s);
+    t.lock.holder = racer; // another start claimed between the stop and our claim
+    return result;
+  };
+  assert.deepEqual(await t.run({ force: true }), { ok: false, failure: { type: "already_running", holder: racer } });
+  assert.deepEqual(t.order, ["control up", "control down"]);
+  assert.equal(t.lock.holder, racer, "the winner's lock is untouched");
+});
+
+test("a sign-in revoked before start: every agent fails with the reason, lastError lists them all", async () => {
+  const revoked = { ok: false as const, failure: { type: "sign_in_invalid" as const, reason: "Your sign-in is no longer valid." } };
+  const t = setUp([agent("a1"), agent("a2")], { setWebhook: [revoked, revoked], clearWebhook: [revoked, revoked] });
+  await run(t, (started) => {
+    assert.deepEqual(started.webhooks.map((w) => [w.agent.id, w.result, w.reason]), [
+      ["a1", "failed", "Your sign-in is no longer valid."],
+      ["a2", "failed", "Your sign-in is no longer valid."],
+    ]);
+    assert.match(t.lock.activity.lastError ?? "", /webhook on for bot-a1 \(Your sign-in is no longer valid\.\), bot-a2/);
+    t.stop();
+  });
+  assert.equal(t.signingSecrets.secrets.size, 0);
+});
+
 test("not signed in: nothing starts", async () => {
   const t = setUp([agent("a1")], {}, { signedIn: false });
   assert.deepEqual(await t.run(), { ok: false, failure: { type: "not_signed_in" } });
