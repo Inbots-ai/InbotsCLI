@@ -3,6 +3,8 @@
 // set; a second SIGTERM or SIGHUP is ignored, so a supervisor's retry doesn't cut that clean-up short.
 // "Second" counts every signal: a Ctrl-C after a supervisor's SIGTERM quits at once, because a person at the
 // keyboard who presses it during the clean-up wants out.
+// This covers every command, not only listen (settled, task 3b): each one honours the abort, so a supervisor's
+// SIGTERM ends it cleanly. One that hangs anyway needs SIGKILL, since a second SIGTERM is ignored.
 import type { DebugLog } from "../../../ports/debug-log.ts";
 
 type StreamWithErrors = { on(event: "error", listener: (error: NodeJS.ErrnoException) => void): unknown };

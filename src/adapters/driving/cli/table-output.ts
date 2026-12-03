@@ -16,6 +16,6 @@ export function formatTable(header: string[], rows: string[][]): string {
   return lines.map((row) => `${row.map((cell, column) => (column === last ? cell : cell.padEnd(widths[column]!))).join(COLUMN_GAP)}\n`).join("");
 }
 
-function escapeControlCharacters(text: string): string {
+export function escapeControlCharacters(text: string): string {
   return text.replace(CONTROL_CHARACTER, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`);
 }
