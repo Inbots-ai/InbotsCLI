@@ -238,9 +238,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const failed = changes.filter((change) => change.result === "failed");
     for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: agentId(change), result: change.result });
     if (failed.length === 0) return;
-    // Names only: reasons can be long, and an unreadable agent has no name, only an id.
-    const names = failed.map((change) => ("agent" in change ? change.agent.username : "an agent whose settings are damaged")).join(", ");
-    await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${names}` } }).catch(() => undefined);
+    await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${whoFailed(failed)}` } }).catch(() => undefined);
   }
 
   async function cleanUp(): Promise<void> {
@@ -268,6 +266,15 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       ports.debug("listen.on_event_failed", { reason: errorMessage(error) });
     }
   }
+}
+
+// Names only: reasons can be long. An unreadable agent has no name, so those are counted once:
+// "bot-a1, bot-a2 and 2 agents whose settings are damaged".
+function whoFailed(failed: WebhookChange[]): string {
+  const names = failed.flatMap((change) => ("agent" in change ? [change.agent.username] : []));
+  const damaged = failed.length - names.length;
+  const parts = [names.join(", "), damaged === 0 ? "" : damaged === 1 ? "an agent whose settings are damaged" : `${damaged} agents whose settings are damaged`];
+  return parts.filter((part) => part !== "").join(" and ");
 }
 
 function agentId(change: WebhookChange): string {

@@ -117,11 +117,11 @@ test("any other throw rejects (the hook server answers 5xx, Inbots retries); las
   const { inbox, lock, debug, receive } = setUp();
   inbox.fail.queueEvent = new Error("ENOSPC: no space left on device, open '/home/u/.inbots/agents/a1/tmp/x'");
   await assert.rejects(receive({}), /ENOSPC/);
-  assert.equal(lock.activity.lastError?.message, "Couldn't save an event for research-bot on this machine; Inbots will retry");
+  assert.equal(lock.activity.lastError?.message, "Couldn't take an event for research-bot on this machine; Inbots will retry");
   assert.ok(debug.events.some((e) => e.event === "listen.event_failed" && String(e.fields.reason).includes("ENOSPC")));
 
   const other = setUp();
   other.signingSecrets.fail.read = new Error("Can't read ~/.inbots/credentials.json.");
   await assert.rejects(other.receive({}));
-  assert.equal(other.lock.activity.lastError?.message, "Couldn't save an event for research-bot on this machine; Inbots will retry");
+  assert.equal(other.lock.activity.lastError?.message, "Couldn't take an event for research-bot on this machine; Inbots will retry");
 });

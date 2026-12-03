@@ -40,7 +40,7 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
     // retries, so nothing is lost; noting it keeps listen status from looking healthy meanwhile.
     if (!isAbortError(error)) {
       ports.debug("listen.event_failed", { agent_id: event.agentId, reason: errorMessage(error) });
-      await note({ lastError: `Couldn't save an event for ${agent?.username ?? "an agent"} on this machine; Inbots will retry` });
+      await note({ lastError: `Couldn't take an event for ${agent?.username ?? "an agent"} on this machine; Inbots will retry` });
     }
     throw error;
   }

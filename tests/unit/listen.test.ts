@@ -405,6 +405,16 @@ test("an unreadable agent.json at start: that agent is failed at start and stop 
   assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook off for an agent whose settings are damaged");
 });
 
+test("lastError names the readable agents and counts the damaged ones once", async () => {
+  const t = setUp([agent("a1"), agent("a2"), agent("a3")], { setWebhook: [{ ok: true, data: { status: "refused", message: "This agent is archived." } }], clearWebhook: [cleared] });
+  t.inbox.breakAgent("a2");
+  t.inbox.breakAgent("a3");
+  await run(t, () => {
+    assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for bot-a1 and 2 agents whose settings are damaged");
+    t.stop();
+  });
+});
+
 test("an agent.json broken while running is still turned off at stop, from the copy read at start", async () => {
   const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
   const done = await run(t, () => {
