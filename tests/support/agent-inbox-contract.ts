@@ -48,13 +48,13 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<C
     assert.ok(!broken?.reason.includes(broken.path), "the reason doesn't repeat the path");
   });
 
-  it("readAgent of an unreadable agent throws naming its path and the setup to run; the others are still read", async (inbox, breakAgent) => {
+  it("readAgent of an unreadable agent throws in plain words with the reason, never the path or a command; the others are still read", async (inbox, breakAgent) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.saveAgent(OTHER, signal);
     await breakAgent(OTHER.id);
     const [broken] = (await inbox.readAgents(signal)).unreadable;
     await assert.rejects(inbox.readAgent(OTHER.id, signal), (error: Error) =>
-      error.message.includes(broken?.path ?? "?") && error.message.endsWith(`run inbots agent setup ${OTHER.id} --workspace <workspace id from the dashboard>`),
+      error.message === `this agent's settings on this machine are damaged (${broken?.reason})` && !error.message.includes(broken?.path ?? "?"),
     );
     assert.deepEqual(await inbox.readAgent(AGENT.id, signal), AGENT);
   });

@@ -59,7 +59,7 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
     async readAgent(agentId, signal) {
       record("readAgent", signal, agentId);
       const broken = unreadable.get(agentId);
-      if (broken) throw new Error(`couldn't read ${broken.path} (${broken.reason}); run inbots agent setup ${agentId} --workspace <workspace id from the dashboard>`);
+      if (broken) throw new Error(`this agent's settings on this machine are damaged (${broken.reason})`);
       return agents.get(agentId);
     },
     async saveAgent(agent, signal) {

@@ -59,7 +59,11 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       if (!SAFE_NAME.test(agentId)) return undefined;
       const path = join(folder(agentId), "agent.json");
       const read = await readAgent(path);
-      if (typeof read === "string") throw new Error(`couldn't read ${path} (${read}); run inbots agent setup ${agentId} --workspace <workspace id from the dashboard>`);
+      if (typeof read === "string") {
+        // Plain words for the user; the path is for debugging.
+        debug("inbox.read_agent_failed", { agent_id: agentId, path, reason: read });
+        throw new Error(`this agent's settings on this machine are damaged (${read})`);
+      }
       return read;
     },
 
