@@ -18,7 +18,12 @@ import { createAgentSetupCommand } from "./adapters/driving/cli/commands/agent/a
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/auth-login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/auth-logout-command.ts";
 import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/workspace-list-command.ts";
+import { createListenCommand } from "./adapters/driving/cli/commands/listen/listen-command.ts";
+import { createListenStatusCommand } from "./adapters/driving/cli/commands/listen/listen-status-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
+import { stopOnSignals } from "./adapters/driving/cli/stop-signals.ts";
+import { startControlServer } from "./adapters/driving/http/control-server.ts";
+import { startHookServer } from "./adapters/driving/http/hook-server.ts";
 import type { CorePorts } from "./core/core-ports.ts";
 import type { AgentInbox } from "./ports/agent-inbox.ts";
 import type { DebugLog } from "./ports/debug-log.ts";
@@ -33,12 +38,10 @@ const PRODUCTION_API_URL = "https://www.inbots.co";
 type LocalPorts = { inbox: AgentInbox; lock: ListenerLock; signingSecrets: SecretStore };
 
 export async function main(argv: string[], io: Io): Promise<number> {
-  // One controller for the whole run. After the first Ctrl-C the listener is gone,
-  // so a second Ctrl-C gets Node's default and ends the process at once.
-  const controller = new AbortController();
-  process.once("SIGINT", () => controller.abort());
-
   const debug = process.env.INBOTS_DEBUG === "1" ? createStderrDebugLog(io.writeErr, () => new Date()) : NO_DEBUG;
+  // One controller for the whole run: the first Ctrl-C, SIGTERM or SIGHUP aborts it; a second Ctrl-C quits.
+  const controller = new AbortController();
+  const signals = stopOnSignals(process, controller, io.writeErr, debug);
   // Built on first use, so help and --version never load the keychain or touch ~/.inbots. One file store
   // serves both: the picker's fallback and the signing secrets.
   const inbotsDir = join(homedir(), ".inbots");
@@ -74,6 +77,20 @@ export async function main(argv: string[], io: Io): Promise<number> {
         list: createAgentListCommand({ ports: agentPorts }),
         setup: createAgentSetupCommand({ ports: agentPorts }),
       },
+    },
+    listen: {
+      summary: "Receive your agents' messages on this machine",
+      defaultCommand: createListenCommand({
+        ports: agentPorts,
+        servers: {
+          startHookServer: (port, onEvent) => startHookServer({ debug }, port, onEvent),
+          startControlServer: (control) => startControlServer({ debug }, control),
+        },
+        signals,
+        now: () => new Date(),
+        debug,
+      }),
+      subcommands: { status: createListenStatusCommand({ ports: agentPorts }) },
     },
   };
   return dispatch(commands, argv, io, controller.signal, debug);
