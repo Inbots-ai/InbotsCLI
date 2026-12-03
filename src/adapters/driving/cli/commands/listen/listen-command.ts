@@ -3,17 +3,19 @@
 // --json, stdout carries one started and one stopped line.
 import { parseArgs } from "node:util";
 import { listen, type EventOutcome, type ListenPorts, type ListenResult, type ListenServers, type WebhookChange } from "../../../../../core/networking/listen.ts";
+import { errorMessage, isAbortError } from "../../../../../core/caught-error.ts";
 import type { Agent } from "../../../../../ports/agent.ts";
 import type { DebugLog } from "../../../../../ports/debug-log.ts";
 import type { ListenerInfo } from "../../../../../ports/listener-lock.ts";
 import type { Command, Io } from "../../command-dispatch.ts";
 import { damagedAgentsText, setUpCommand, typedCommand, writeCommandFailure, writeFailure } from "../../failure-output.ts";
 import type { StopSignals } from "../../stop-signals.ts";
-import { formatTable } from "../../table-output.ts";
+import { escapeControlCharacters, formatTable } from "../../table-output.ts";
 
 const USAGE = "Usage: inbots listen --url <public url> [--port <port>] [--force] [--json]";
 const DEFAULT_PORT = 7777;
-const AN_AGENT = "an agent";
+// The label for an event whose agent has no name here: not set up, or its agent.json unreadable.
+const UNNAMED_AGENT_LABEL = "an agent";
 const LEFT_ALONE = "left alone: it now points elsewhere or was removed";
 
 export type ListenCommandDeps = {
@@ -44,7 +46,8 @@ export function createListenCommand(deps: ListenCommandDeps): Command {
         allowPositionals: false,
         strict: true,
       });
-      const port = values.port === undefined ? DEFAULT_PORT : Number(values.port);
+      // Digits only: Number() alone takes "0x50", "1e3" and " 80 ".
+      const port = values.port === undefined ? DEFAULT_PORT : /^\d+$/.test(values.port) ? Number(values.port) : Number.NaN;
       const usageError =
         values.url === undefined ? "inbots listen needs --url, the public URL of your tunnel."
         : !isPublicUrl(values.url) ? "--url must be a full URL such as https://abc.ngrok.app, with no ?query or #fragment."
@@ -57,7 +60,7 @@ export function createListenCommand(deps: ListenCommandDeps): Command {
       const run: Run = { url: values.url, port, json: values.json };
 
       const labels = new Map<string, string>(); // agent id → "Workspace · name", from the start table
-      let width = AN_AGENT.length;
+      let width = UNNAMED_AGENT_LABEL.length;
       let started = false;
       let result: ListenResult;
       try {
@@ -86,12 +89,12 @@ export function createListenCommand(deps: ListenCommandDeps): Command {
           signal,
         );
       } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") throw error;
-        deps.debug("listen.start_failed", { reason: error instanceof Error ? error.message : String(error) });
+        if (isAbortError(error)) throw error;
+        deps.debug("listen.start_failed", { reason: errorMessage(error) });
         return writeCommandFailure(io, run.json, {
           reason: "failed",
           headline: started ? "The listener stopped on an unexpected error." : "Couldn't start the listener on this machine.",
-          recovery: { label: "To see why, run:", command: `INBOTS_DEBUG=1 ${listenCommand(run)}` },
+          recovery: { label: "To see why, run:", command: `INBOTS_DEBUG=1 ${listenAgainCommand(run)}` },
         });
       }
       return report(result, run, io);
@@ -104,15 +107,15 @@ function report(result: ListenResult, run: Run, io: Io): number {
     const { failure } = result;
     switch (failure.type) {
       case "not_signed_in":
-        return writeFailure(io, { status: "not_signed_in" }, { json: run.json, retryCommand: listenCommand(run) });
+        return writeFailure(io, { status: "not_signed_in" }, { json: run.json, retryCommand: listenAgainCommand(run) });
       case "sign_in_unreadable":
-        return writeFailure(io, { status: "sign_in_unreadable", reason: failure.reason }, { json: run.json, retryCommand: listenCommand(run) });
+        return writeFailure(io, { status: "sign_in_unreadable", reason: failure.reason }, { json: run.json, retryCommand: listenAgainCommand(run) });
       case "already_running": {
         const { url, port, startedAt } = failure.holder;
         return writeCommandFailure(io, run.json, {
           reason: "already_running",
           headline: `A listener is already running on this machine (${url}, port ${port}, since ${clock(new Date(startedAt))}).`,
-          recovery: { label: "To replace it, run:", command: `${listenCommand(run)} --force` },
+          recovery: { label: "To replace it, run:", command: `${listenAgainCommand(run)} --force` },
         });
       }
       case "port_in_use":
@@ -144,7 +147,7 @@ function report(result: ListenResult, run: Run, io: Io): number {
   if (notOff.length > 0) {
     text +=
       `\nCouldn't turn the webhook off for ${notOff.join(", ")}. Inbots keeps sending to this URL until it gives up.\n\n` +
-      `To fix it, start the listener and stop it again:\n  ${listenCommand(run)}\n`;
+      `To fix it, start the listener and stop it again:\n  ${listenAgainCommand(run)}\n`;
   }
   io.writeErr(text);
   return notOff.length > 0 || damaged.length > 0 ? 1 : 0;
@@ -180,11 +183,11 @@ function eventLine(agentId: string, outcome: EventOutcome, labels: Map<string, s
     case "secret_missing":
       return [label(outcome.agent), damaged];
     case "agent_unreadable":
-      return [AN_AGENT, damaged];
+      return [UNNAMED_AGENT_LABEL, damaged];
     case "unknown_agent":
-      return [AN_AGENT, "refused: it isn't set up on this machine"];
+      return [UNNAMED_AGENT_LABEL, "refused: it isn't set up on this machine"];
     case "failed":
-      return [labels.get(agentId) ?? AN_AGENT, "couldn't save it on this machine; Inbots will retry"];
+      return [labels.get(agentId) ?? UNNAMED_AGENT_LABEL, "couldn't save it on this machine; Inbots will retry"];
   }
 }
 
@@ -199,10 +202,11 @@ function row(agent: Agent, webhook: string): string[] {
 }
 
 function label(agent: Agent): string {
-  return `${agent.workspace.name} · ${agent.username}`;
+  // Names come from the server and go straight to the terminal here, so they're escaped as the tables do.
+  return escapeControlCharacters(`${agent.workspace.name} · ${agent.username}`);
 }
 
-function listenCommand(run: Run): string {
+function listenAgainCommand(run: Run): string {
   return typedCommand("inbots listen", ["--url", run.url, "--port", String(run.port)]);
 }
 

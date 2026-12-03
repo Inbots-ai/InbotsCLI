@@ -17,9 +17,9 @@ import { createAgentListCommand } from "./adapters/driving/cli/commands/agent/ag
 import { createAgentSetupCommand } from "./adapters/driving/cli/commands/agent/agent-setup-command.ts";
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/auth-login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/auth-logout-command.ts";
-import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/workspace-list-command.ts";
 import { createListenCommand } from "./adapters/driving/cli/commands/listen/listen-command.ts";
 import { createListenStatusCommand } from "./adapters/driving/cli/commands/listen/listen-status-command.ts";
+import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/workspace-list-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
 import { stopOnSignals } from "./adapters/driving/cli/stop-signals.ts";
 import { startControlServer } from "./adapters/driving/http/control-server.ts";
@@ -49,8 +49,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
   const fileSecretStore = () => (fileStore ??= createFileSecretStore({ path: join(inbotsDir, "credentials.json"), platform: process.platform, warn: io.writeErr, debug }));
   let corePorts: CorePorts | undefined;
   const ports = () => (corePorts ??= buildCorePorts(io, debug, fileSecretStore()));
-  let localPorts: LocalPorts | undefined;
-  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildLocalPorts(inbotsDir, debug, fileSecretStore())) });
+  let builtLocalPorts: LocalPorts | undefined;
+  // This machine only, with no sign-in: listen status never builds the picker or the keychain store.
+  const localPorts = () => ({ ...(builtLocalPorts ??= buildLocalPorts(inbotsDir, debug, fileSecretStore())), debug });
+  const agentPorts = () => ({ ...ports(), ...localPorts() });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -90,7 +92,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
         now: () => new Date(),
         debug,
       }),
-      subcommands: { status: createListenStatusCommand({ ports: agentPorts }) },
+      subcommands: { status: createListenStatusCommand({ ports: localPorts }) },
     },
   };
   return dispatch(commands, argv, io, controller.signal, debug);

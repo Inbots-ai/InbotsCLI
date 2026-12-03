@@ -107,6 +107,9 @@ test("each usage error exits 2 with its message and the usage line, and nothing 
     [[...ARGS, "--port", "0"], "--port must be a number from 1 to 65535."],
     [[...ARGS, "--port", "65536"], "--port must be a number from 1 to 65535."],
     [[...ARGS, "--port", "80a"], "--port must be a number from 1 to 65535."],
+    [[...ARGS, "--port", "0x50"], "--port must be a number from 1 to 65535."],
+    [[...ARGS, "--port", "1e3"], "--port must be a number from 1 to 65535."],
+    [[...ARGS, "--port", " 80 "], "--port must be a number from 1 to 65535."],
   ];
   for (const [args, message] of cases) {
     const { exitCode, stderr, stdout, signalCalls } = await run(args);
@@ -210,6 +213,16 @@ test("an event that couldn't be saved prints the retry line, and the hook still 
   });
   assert.ok(stderr.includes("10:15:30  Research · writer   couldn't save it on this machine; Inbots will retry\n"), stderr);
   assert.ok(!stderr.includes("ENOSPC"), "the raw reason reached the output");
+});
+
+test("an agent name with a terminal escape is escaped in its event line", async () => {
+  const body = "{}";
+  const evil: Agent = { ...WRITER, username: "wri\u001b[31mter" };
+  const { stderr } = await run(ARGS, { agents: [evil], async whileRunning({ event }) {
+    await event({ agentId: "a1", body, signature: sign(body) });
+  } });
+  assert.ok(stderr.includes("Research · wri\\u001b[31mter   message received\n"), stderr);
+  assert.ok(!stderr.includes("\u001b"), "a raw escape reached the terminal");
 });
 
 test("a stop request prints the --force line and exits 0", async () => {

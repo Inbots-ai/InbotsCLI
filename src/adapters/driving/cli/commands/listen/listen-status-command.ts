@@ -1,6 +1,7 @@
 // inbots listen status: whether a listener runs here, what it last did, and how many events wait for each
 // agent. Reads only this machine. Exits 1 when stopped, so a script can test it.
 import { parseArgs } from "node:util";
+import { errorMessage, isAbortError } from "../../../../../core/caught-error.ts";
 import { listenStatus, type ListenStatus, type ListenStatusPorts } from "../../../../../core/networking/listen-status.ts";
 import type { Command, Io } from "../../command-dispatch.ts";
 import { damagedAgentsText, setUpCommand, writeCommandFailure } from "../../failure-output.ts";
@@ -23,8 +24,8 @@ export function createListenStatusCommand(deps: ListenStatusCommandDeps): Comman
       try {
         status = await listenStatus(ports, signal);
       } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") throw error;
-        ports.debug("listen.status_failed", { reason: error instanceof Error ? error.message : String(error) });
+        if (isAbortError(error)) throw error;
+        ports.debug("listen.status_failed", { reason: errorMessage(error) });
         return writeCommandFailure(io, values.json, {
           reason: "failed",
           headline: "Can't read the listener's state on this machine.",
