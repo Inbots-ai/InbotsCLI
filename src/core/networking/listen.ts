@@ -7,7 +7,7 @@
 // only once the lock is ours, so --force has stopped the old listener before the port is needed.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Agent } from "../../ports/agent.ts";
-import type { AgentInbox, LoadedAgents, UnreadableAgent } from "../../ports/agent-inbox.ts";
+import type { AgentInbox, LocalAgents, UnreadableAgent } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
@@ -29,7 +29,7 @@ export type ListenPorts = {
   signingSecrets: Pick<SecretStore, "read" | "write">;
   inbox: Pick<
     AgentInbox,
-    "loadAgents" | "loadAgent" | "queueEvent" | "finishInterruptedWrites" | "returnStuckEvents" | "deleteOldSeen"
+    "readAgents" | "readAgent" | "queueEvent" | "finishInterruptedWrites" | "requeueStuckEvents" | "deleteOldSeen"
   >;
   lock: ListenerLock;
   debug: DebugLog;
@@ -125,7 +125,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
 
     // Not the run's signal: a Ctrl-C meanwhile lets the calls finish, and every webhook turned on is then
     // turned off again below, never left pointing here.
-    const atStart = await ports.inbox.loadAgents(signal);
+    const atStart = await ports.inbox.readAgents(signal);
     const startDeadline = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
     const webhooksOn: WebhookChange[] = [
       ...atStart.unreadable.map((unreadable) => ({
@@ -198,10 +198,10 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
 
   // Read again, so agents set up while listening are included: setup turned their webhook on itself. An
   // agent.json broken while running still has its copy from the start, which is enough to turn it off.
-  async function agentsToTurnOff(atStart: LoadedAgents, stopSignal: AbortSignal): Promise<LoadedAgents> {
-    let now: LoadedAgents;
+  async function agentsToTurnOff(atStart: LocalAgents, stopSignal: AbortSignal): Promise<LocalAgents> {
+    let now: LocalAgents;
     try {
-      now = await ports.inbox.loadAgents(stopSignal);
+      now = await ports.inbox.readAgents(stopSignal);
     } catch (error) {
       ports.debug("listen.reload_failed", { reason: error instanceof Error ? error.message : String(error) });
       return atStart;
@@ -226,9 +226,9 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     cleaning = true;
     try {
       const now = new Date();
-      const returned = await ports.inbox.returnStuckEvents(now, signal);
+      const requeued = await ports.inbox.requeueStuckEvents(now, signal);
       const deleted = await ports.inbox.deleteOldSeen(now, signal);
-      ports.debug("listen.clean_up", { returned, deleted });
+      ports.debug("listen.clean_up", { requeued, deleted });
     } catch (error) {
       if (signal.aborted) return;
       const reason = error instanceof Error ? error.message : String(error);

@@ -28,73 +28,75 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<C
       await body(made.inbox, made.breakAgent);
     });
 
-  it("loadAgents returns what saveAgent saved, once, with the latest fields", async (inbox) => {
+  it("readAgents returns what saveAgent saved, once, with the latest fields", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.saveAgent({ ...AGENT, description: "Reads papers" }, signal);
-    assert.deepEqual(await inbox.loadAgents(signal), { agents: [{ ...AGENT, description: "Reads papers" }], unreadable: [] });
+    assert.deepEqual(await inbox.readAgents(signal), { agents: [{ ...AGENT, description: "Reads papers" }], unreadable: [] });
   });
 
-  it("an unreadable agent is listed apart with its id, path and reason; the others still load", async (inbox, breakAgent) => {
+  it("an unreadable agent is listed apart with its id, path and reason; the others are still read", async (inbox, breakAgent) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.saveAgent(OTHER, signal);
     await breakAgent(OTHER.id);
-    const loaded = await inbox.loadAgents(signal);
-    assert.deepEqual(loaded.agents, [AGENT]);
-    assert.equal(loaded.unreadable.length, 1);
-    const [broken] = loaded.unreadable;
+    const read = await inbox.readAgents(signal);
+    assert.deepEqual(read.agents, [AGENT]);
+    assert.equal(read.unreadable.length, 1);
+    const [broken] = read.unreadable;
     assert.equal(broken?.id, OTHER.id);
     assert.match(broken?.path ?? "", new RegExp(`${OTHER.id}.agent\\.json$`));
     assert.ok(broken?.reason, "a reason");
     assert.ok(!broken?.reason.includes(broken.path), "the reason doesn't repeat the path");
   });
 
-  it("loadAgent of an unreadable agent throws naming its path; the others still load", async (inbox, breakAgent) => {
+  it("readAgent of an unreadable agent throws naming its path and the setup to run; the others are still read", async (inbox, breakAgent) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.saveAgent(OTHER, signal);
     await breakAgent(OTHER.id);
-    const [broken] = (await inbox.loadAgents(signal)).unreadable;
-    await assert.rejects(inbox.loadAgent(OTHER.id, signal), (error: Error) => error.message.includes(broken?.path ?? "?"));
-    assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
+    const [broken] = (await inbox.readAgents(signal)).unreadable;
+    await assert.rejects(inbox.readAgent(OTHER.id, signal), (error: Error) =>
+      error.message.includes(broken?.path ?? "?") && error.message.endsWith(`run inbots agent setup ${OTHER.id} --workspace <workspace id from the dashboard>`),
+    );
+    assert.deepEqual(await inbox.readAgent(AGENT.id, signal), AGENT);
   });
 
   it("saving an unreadable agent again makes it readable", async (inbox, breakAgent) => {
     await inbox.saveAgent(AGENT, signal);
     await breakAgent(AGENT.id);
     await inbox.saveAgent(AGENT, signal);
-    assert.deepEqual(await inbox.loadAgents(signal), { agents: [AGENT], unreadable: [] });
+    assert.deepEqual(await inbox.readAgents(signal), { agents: [AGENT], unreadable: [] });
   });
 
-  it("loadAgent returns one saved agent, and undefined for one that isn't set up", async (inbox) => {
+  it("readAgent returns one saved agent, and undefined for one that isn't set up", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
-    assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
-    assert.equal(await inbox.loadAgent(OTHER.id, signal), undefined);
+    assert.deepEqual(await inbox.readAgent(AGENT.id, signal), AGENT);
+    assert.equal(await inbox.readAgent(OTHER.id, signal), undefined);
   });
 
   it("resaving an agent keeps its unread events", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.queueEvent(AGENT.id, "k1", "one", signal);
     await inbox.saveAgent(AGENT, signal);
-    assert.equal(await inbox.countUnread(AGENT.id, signal), 1);
+    assert.equal(await inbox.countUnreadEvents(AGENT.id, signal), 1);
   });
 
   it("an event for an agent that isn't set up is unknown_agent and is not kept", async (inbox) => {
     assert.deepEqual(await inbox.queueEvent("nobody", "k1", "body", signal), { status: "unknown_agent" });
-    assert.equal(await inbox.countUnread("nobody", signal), 0);
+    assert.equal(await inbox.countUnreadEvents("nobody", signal), 0);
   });
 
   it("the same key twice is a duplicate and is kept once", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     assert.deepEqual(await inbox.queueEvent(AGENT.id, "k1", "body", signal), { status: "queued" });
     assert.deepEqual(await inbox.queueEvent(AGENT.id, "k1", "body", signal), { status: "duplicate" });
-    assert.equal(await inbox.countUnread(AGENT.id, signal), 1);
+    assert.equal(await inbox.countUnreadEvents(AGENT.id, signal), 1);
   });
 
-  it("a key stays a duplicate after its event was taken and finished", async (inbox) => {
+  it("a key stays a duplicate after its event was taken and deleted", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.queueEvent(AGENT.id, "k1", "body", signal);
     const event = await inbox.takeNextEvent(AGENT.id, signal);
     assert.ok(event);
-    await inbox.finishEvent(event, signal);
+    await inbox.deleteEvent(event, signal);
     assert.deepEqual(await inbox.queueEvent(AGENT.id, "k1", "body", signal), { status: "duplicate" });
   });
 
@@ -114,7 +116,7 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<C
       bodies.push(event.body);
     }
     assert.deepEqual(bodies, ["one", "two", "three"]);
-    assert.equal(await inbox.countUnread(AGENT.id, signal), 0);
+    assert.equal(await inbox.countUnreadEvents(AGENT.id, signal), 0);
   });
 
   it("takeNextEvent never returns another agent's events", async (inbox) => {
@@ -137,22 +139,22 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<C
     assert.equal(new Set([...a, ...b]).size, 20);
   });
 
-  it("finishEvent forgets the event, and finishing twice is fine", async (inbox) => {
+  it("deleteEvent forgets the event, and deleting twice is fine", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.queueEvent(AGENT.id, "k1", "body", signal);
     const event = await inbox.takeNextEvent(AGENT.id, signal);
     assert.ok(event);
-    await inbox.finishEvent(event, signal);
-    await inbox.finishEvent(event, signal);
-    assert.equal(await inbox.returnStuckEvents(new Date(Date.now() + DAY), signal), 0);
+    await inbox.deleteEvent(event, signal);
+    await inbox.deleteEvent(event, signal);
+    assert.equal(await inbox.requeueStuckEvents(new Date(Date.now() + DAY), signal), 0);
   });
 
   it("an event taken over 10 minutes ago goes back to the queue, a newer one doesn't", async (inbox) => {
     await inbox.saveAgent(AGENT, signal);
     await inbox.queueEvent(AGENT.id, "k1", "body", signal);
     assert.ok(await inbox.takeNextEvent(AGENT.id, signal));
-    assert.equal(await inbox.returnStuckEvents(new Date(Date.now() + 9 * MINUTE), signal), 0);
-    assert.equal(await inbox.returnStuckEvents(new Date(Date.now() + 11 * MINUTE), signal), 1);
+    assert.equal(await inbox.requeueStuckEvents(new Date(Date.now() + 9 * MINUTE), signal), 0);
+    assert.equal(await inbox.requeueStuckEvents(new Date(Date.now() + 11 * MINUTE), signal), 1);
     assert.equal((await inbox.takeNextEvent(AGENT.id, signal))?.body, "body");
   });
 
@@ -170,6 +172,6 @@ export function agentInboxContract(storeName: string, makeInbox: () => Promise<C
   });
 
   it("an aborted signal stops a call", async (inbox) => {
-    await assert.rejects(inbox.loadAgents(AbortSignal.abort()), { name: "AbortError" });
+    await assert.rejects(inbox.readAgents(AbortSignal.abort()), { name: "AbortError" });
   });
 }

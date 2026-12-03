@@ -24,7 +24,7 @@ export type SetUpAgentPorts = {
   debug: DebugLog;
 };
 
-export type SetUpAgentRequest = { workspaceId: string; agent: string; newKey: boolean }; // agent: name or id
+export type SetUpAgentRequest = { workspaceId: string; agentId: string; newKey: boolean };
 
 export type SetUpAgentOutcome =
   | { status: "set_up"; agent: Agent; webhook: "on" | "listener_not_running"; apiKey?: string }
@@ -52,7 +52,7 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   const workspace = await findWorkspace(ports.api, token, request.workspaceId, signal);
   if (workspace.status === "failed") return { status: "failed", step: "find", failure: workspace.failure };
   if (workspace.status !== "found") return workspace;
-  const found = await findAgent(ports.api, token, workspace.workspace, request.agent, signal);
+  const found = await findAgent(ports.api, token, workspace.workspace, request.agentId, signal);
   if (found.status === "failed") return { status: "failed", step: "find", failure: found.failure };
   if (found.status !== "found") return found;
   const { agent } = found;

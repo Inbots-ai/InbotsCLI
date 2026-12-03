@@ -23,7 +23,7 @@ src/
     workspace/               list-workspaces.ts
     agent/                   create-agent.ts, find-agent.ts, list-agents.ts, set-up-agent.ts
     networking/              listen.ts, receive-event.ts, listen-status.ts
-    harness/                 take-agent-events.ts; check-updates and the session guard (later)
+    harness/                 dequeue-agent-events.ts; check-updates and the session guard (later)
   ports/                     interfaces and types only: inbots-api.ts, secret-store.ts, debug-log.ts,
                              agent.ts (the Agent type), agent-inbox.ts, listener-lock.ts
   adapters/

@@ -51,7 +51,7 @@ test("an unknown agent is refused before any secret is read", async () => {
 test("a missing secret is refused before the signature is checked, and lastError says which setup to run", async () => {
   const { inbox, lock, receive } = setUp({});
   assert.deepEqual(await receive({ signature: "sha256=00" }), { status: "secret_missing" });
-  assert.equal(lock.activity.lastError?.message, "No signing secret for research-bot on this machine; run inbots agent setup research-bot --workspace w1");
+  assert.equal(lock.activity.lastError?.message, "No signing secret for research-bot on this machine; run inbots agent setup a1 --workspace w1");
   assert.ok(!Number.isNaN(Date.parse(lock.activity.lastError?.at ?? "")), "the error carries when it happened");
   assert.equal(inbox.queues.get("a1")?.length, 0);
 });
@@ -99,7 +99,7 @@ test("failing to record activity never refuses an event that is already queued",
 });
 
 test("a throw rejects (the hook server answers 5xx, Inbots retries) and lastError names the agent and the reason", async () => {
-  for (const method of ["loadAgent", "queueEvent"] as const) {
+  for (const method of ["readAgent", "queueEvent"] as const) {
     const { inbox, lock, receive } = setUp();
     inbox.fail[method] = new Error("disk full");
     await assert.rejects(receive({}), { message: "disk full" }, method);

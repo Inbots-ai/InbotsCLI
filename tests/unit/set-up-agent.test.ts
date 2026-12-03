@@ -34,7 +34,7 @@ function setUp(script: InbotsApiScript, options: { listener?: ListenerInfo } = {
     try {
       return await setUpAgent(
         { api, secrets, signingSecrets, inbox, lock, debug: debug.log },
-        { workspaceId: "w1", agent: "research-bot", newKey: false, ...request },
+        { workspaceId: "w1", agentId: "a1", newKey: false, ...request },
         new AbortController().signal,
       );
     } finally {
@@ -55,7 +55,7 @@ test("with no listener running: saves the agent only; no webhook, no secret, no 
 
 test("with a listener running: points the webhook at <listener url>/hooks/<id> and saves the secret it returns", async () => {
   const { api, signingSecrets, run } = setUp(SET, { listener: LISTENER });
-  assert.deepEqual(await run({ agent: "a1" }), { status: "set_up", agent: BOT, webhook: "on" });
+  assert.deepEqual(await run(), { status: "set_up", agent: BOT, webhook: "on" });
   assert.deepEqual(api.calls.at(-1), { method: "setWebhook", argument: "a1 https://abc.ngrok.app/hooks/a1" });
   assert.equal(signingSecrets.secrets.get("agent:a1:webhook"), SIGNING_SECRET);
 });
@@ -147,7 +147,7 @@ test("an unreadable sign-in is sign_in_unreadable, and nothing is called", async
   const secrets = fakeSecretStore({ [CLI_SIGN_IN_SECRET_NAME]: "not a sign-in" });
   const outcome = await setUpAgent(
     { api, secrets, signingSecrets: fakeSecretStore(), inbox: fakeAgentInbox(), lock: fakeListenerLock(), debug: () => {} },
-    { workspaceId: "w1", agent: "research-bot", newKey: true },
+    { workspaceId: "w1", agentId: "a1", newKey: true },
     new AbortController().signal,
   );
   assert.equal(outcome.status, "sign_in_unreadable");

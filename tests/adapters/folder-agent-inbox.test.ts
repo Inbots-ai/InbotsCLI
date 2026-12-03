@@ -40,7 +40,7 @@ test("an event written to tmp/ but never claimed is dropped, so the server's ret
   assert.equal(await inbox.finishInterruptedWrites(signal), 0);
   assert.deepEqual(await readdir(join(root, AGENT.id, "tmp")), []);
   assert.deepEqual(await inbox.queueEvent(AGENT.id, "k1", "unclaimed", signal), { status: "queued" });
-  assert.equal(await inbox.countUnread(AGENT.id, signal), 1);
+  assert.equal(await inbox.countUnreadEvents(AGENT.id, signal), 1);
 });
 
 test("a leftover tmp/ file whose key belongs to an earlier event is dropped, not queued twice", async () => {
@@ -49,7 +49,7 @@ test("a leftover tmp/ file whose key belongs to an earlier event is dropped, not
   await inbox.queueEvent(AGENT.id, "k1", "first", signal);
   await writeFile(join(root, AGENT.id, "tmp", "000000000000009-000001-bbbbbbbb.k1"), "first");
   assert.equal(await inbox.finishInterruptedWrites(signal), 0);
-  assert.equal(await inbox.countUnread(AGENT.id, signal), 1);
+  assert.equal(await inbox.countUnreadEvents(AGENT.id, signal), 1);
 });
 
 test("ids that would leave the agents folder are never used as paths", async () => {
@@ -112,38 +112,38 @@ test("a corrupt, wrong-shaped or unreadable agent.json is listed with its path a
   await inbox.saveAgent(AGENT, signal);
   const path = join(root, AGENT.id, "agent.json");
   await writeFile(path, "{cut off");
-  const corrupt = (await inbox.loadAgents(signal)).unreadable;
+  const corrupt = (await inbox.readAgents(signal)).unreadable;
   assert.deepEqual(corrupt.map((agent) => [agent.id, agent.path]), [[AGENT.id, path]]);
   assert.match(corrupt[0]?.reason ?? "", /JSON/);
   await writeFile(path, JSON.stringify({ id: AGENT.id }));
-  assert.deepEqual((await inbox.loadAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "not an agent" }]);
+  assert.deepEqual((await inbox.readAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "not an agent" }]);
   await rm(path);
   await mkdir(path); // a folder where the file should be: EISDIR
-  assert.deepEqual((await inbox.loadAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "EISDIR" }]);
+  assert.deepEqual((await inbox.readAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "EISDIR" }]);
 });
 
-test("a corrupt agent.json for one agent leaves loadAgent working for the others, and names its path for itself", async () => {
+test("a corrupt agent.json for one agent leaves readAgent working for the others, and names its path for itself", async () => {
   const { inbox, root } = await freshInbox();
   const broken = { ...AGENT, id: "ag2" };
   await inbox.saveAgent(AGENT, signal);
   await inbox.saveAgent(broken, signal);
   await writeFile(join(root, broken.id, "agent.json"), "{cut off");
-  assert.deepEqual(await inbox.loadAgent(AGENT.id, signal), AGENT);
-  await assert.rejects(inbox.loadAgent(broken.id, signal), (error: Error) => error.message.includes(join(root, broken.id, "agent.json")));
-  assert.deepEqual((await inbox.loadAgents(signal)).agents, [AGENT]);
+  assert.deepEqual(await inbox.readAgent(AGENT.id, signal), AGENT);
+  await assert.rejects(inbox.readAgent(broken.id, signal), (error: Error) => error.message.includes(join(root, broken.id, "agent.json")));
+  assert.deepEqual((await inbox.readAgents(signal)).agents, [AGENT]);
 });
 
-test("loadAgent never reads outside the agents folder", async () => {
+test("readAgent never reads outside the agents folder", async () => {
   const { inbox } = await freshInbox();
   await writeFile(join(parent, "agent.json"), JSON.stringify(AGENT));
-  for (const id of ["..", "../0", "a/b", ""]) assert.equal(await inbox.loadAgent(id, signal), undefined, id);
+  for (const id of ["..", "../0", "a/b", ""]) assert.equal(await inbox.readAgent(id, signal), undefined, id);
 });
 
 test("a missing agents folder means no agents, not an error", async () => {
   const { inbox } = await freshInbox();
-  assert.deepEqual(await inbox.loadAgents(signal), { agents: [], unreadable: [] });
+  assert.deepEqual(await inbox.readAgents(signal), { agents: [], unreadable: [] });
   assert.equal(await inbox.finishInterruptedWrites(signal), 0);
-  assert.equal(await inbox.returnStuckEvents(new Date(), signal), 0);
+  assert.equal(await inbox.requeueStuckEvents(new Date(), signal), 0);
 });
 
 test("debug lines name the agent and the result, never the body", async () => {

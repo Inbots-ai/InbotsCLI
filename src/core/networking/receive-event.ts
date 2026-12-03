@@ -10,7 +10,7 @@ import type { SecretStore } from "../../ports/secret-store.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 
 export type ReceiveEventPorts = {
-  inbox: Pick<AgentInbox, "loadAgent" | "queueEvent">;
+  inbox: Pick<AgentInbox, "readAgent" | "queueEvent">;
   signingSecrets: Pick<SecretStore, "read">; // read on every event (choice 5A), so a re-run setup counts at once
   lock: Pick<ListenerLock, "recordActivity">;
   debug: DebugLog;
@@ -39,13 +39,13 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
   }
 
   async function check(): Promise<ReceiveResult> {
-    const agent = await ports.inbox.loadAgent(event.agentId, signal);
+    const agent = await ports.inbox.readAgent(event.agentId, signal);
     if (agent === undefined) return done({ status: "unknown_agent" });
 
     const stored = await ports.signingSecrets.read(signingSecretName(agent.id), signal);
     if (stored === undefined) {
       await note({
-        lastError: `No signing secret for ${agent.username} on this machine; run inbots agent setup ${agent.username} --workspace ${agent.workspace.id}`,
+        lastError: `No signing secret for ${agent.username} on this machine; run inbots agent setup ${agent.id} --workspace ${agent.workspace.id}`,
       });
       return done({ status: "secret_missing" });
     }

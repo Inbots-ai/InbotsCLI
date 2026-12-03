@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { takeAgentEvents, type TakeAgentEventsRequest } from "../../src/core/harness/take-agent-events.ts";
+import { dequeueAgentEvents, type DequeueAgentEventsRequest } from "../../src/core/harness/dequeue-agent-events.ts";
 import type { Agent } from "../../src/ports/agent.ts";
 import type { DeliveryMark } from "../../src/ports/inbots-api.ts";
 import { fakeAgentInbox } from "../support/fake-agent-inbox.ts";
@@ -21,9 +21,9 @@ async function setUp(bodies: string[], marks: ScriptedAnswer<DeliveryMark>[] = [
   const debug = fakeDebugLog();
   const order: string[] = [];
   const shown: string[] = [];
-  const run = async (request: Partial<TakeAgentEventsRequest> = {}) => {
+  const run = async (request: Partial<DequeueAgentEventsRequest> = {}) => {
     try {
-      return await takeAgentEvents(
+      return await dequeueAgentEvents(
         { inbox, api, debug: debug.log },
         { agentId: "a1", agentKey: AGENT_KEY, ...request },
         async (line) => {
@@ -46,7 +46,7 @@ async function setUp(bodies: string[], marks: ScriptedAnswer<DeliveryMark>[] = [
 
 const marked: ScriptedAnswer<DeliveryMark> = { ok: true, data: { status: "marked" } };
 
-test("each event is shown before it is marked delivered, oldest first, then finished", async () => {
+test("each event is shown before it is marked delivered, oldest first, then deleted", async () => {
   const { inbox, order, run } = await setUp([message("d1"), message("d2")], [marked, marked]);
   assert.deepEqual(await run(), { status: "done", shown: 2, notMarked: [] });
   assert.deepEqual(order, [`show ${message("d1")}`, "mark d1", `show ${message("d2")}`, "mark d2"]);
@@ -60,7 +60,7 @@ test("an empty queue shows nothing and calls nothing", async () => {
   assert.equal(api.calls.length, 0);
 });
 
-test("a task event is shown and finished but never marked: it has no message delivery", async () => {
+test("a task event is shown and deleted but never marked: it has no message delivery", async () => {
   const { api, shown, run } = await setUp([TASK_EVENT]);
   assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
   assert.deepEqual(shown, [TASK_EVENT]);
@@ -88,7 +88,7 @@ test("with no INBOTS_AGENT_KEY, events are shown and each message is reported no
   assert.equal(api.calls.length, 0);
 });
 
-test("a failed or unknown delivery is reported with its reason, and the event is still finished", async () => {
+test("a failed or unknown delivery is reported with its reason, and the event is still deleted", async () => {
   const { inbox, run } = await setUp(
     [message("d1"), message("d2")],
     [{ ok: false, failure: { type: "unavailable", reason: "couldn't reach inbots.co" } }, { ok: true, data: { status: "not_found" } }],
@@ -107,7 +107,7 @@ test("a failed or unknown delivery is reported with its reason, and the event is
 test("an agent not set up on this machine is not_set_up, and its queue is never touched", async () => {
   const { inbox, run } = await setUp([message("d1")]);
   assert.deepEqual(await run({ agentId: "a9" }), { status: "not_set_up" });
-  assert.deepEqual(inbox.calls.map((call) => call.method), ["loadAgent"]);
+  assert.deepEqual(inbox.calls.map((call) => call.method), ["readAgent"]);
 });
 
 test("a body that isn't JSON is still shown, and never marked", async () => {
@@ -117,20 +117,20 @@ test("a body that isn't JSON is still shown, and never marked", async () => {
   assert.equal(api.calls.length, 0);
 });
 
-test("a write that fails after a delay (EPIPE: the harness closed stdout) leaves the event unmarked and unfinished", async () => {
+test("a write that fails after a delay (EPIPE: the harness closed stdout) leaves the event unmarked and not deleted", async () => {
   const inbox = fakeAgentInbox([BOT]);
   const signal = new AbortController().signal;
   await inbox.queueEvent("a1", "k1", message("d1"), signal);
   const api = fakeInbotsApi({});
   const failsLater = () => new Promise<void>((_, reject) => setTimeout(() => reject(new Error("write EPIPE")), 10));
-  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, failsLater, signal), {
+  await assert.rejects(dequeueAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, failsLater, signal), {
     message: "write EPIPE",
   });
   assert.equal(api.calls.length, 0, "never marked delivered");
-  assert.equal(inbox.taken.size, 1, "left in taken/, so returnStuckEvents puts it back");
+  assert.equal(inbox.taken.size, 1, "left in taken/, so requeueStuckEvents requeues it");
 });
 
-test("Ctrl-C while marking rejects with AbortError and leaves the shown event in taken, never finished", async () => {
+test("Ctrl-C while marking rejects with AbortError and leaves the shown event in taken, never deleted", async () => {
   const inbox = fakeAgentInbox([BOT]);
   const controller = new AbortController();
   await inbox.queueEvent("a1", "k1", message("d1"), controller.signal);
@@ -143,7 +143,7 @@ test("Ctrl-C while marking rejects with AbortError and leaves the shown event in
       },
     ],
   });
-  await assert.rejects(takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, async () => {}, controller.signal), {
+  await assert.rejects(dequeueAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, async () => {}, controller.signal), {
     name: "AbortError",
   });
   assert.equal(inbox.taken.size, 1);
@@ -158,7 +158,7 @@ test("marking waits for the write to finish: a slow show is still shown before i
   const mark = api.markDelivered;
   api.markDelivered = (key, id, s) => (order.push("mark"), mark(key, id, s));
   const slowShow = () => new Promise<void>((resolve) => setTimeout(() => (order.push("flushed"), resolve()), 10));
-  await takeAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, slowShow, signal);
+  await dequeueAgentEvents({ inbox, api, debug: () => {} }, { agentId: "a1", agentKey: AGENT_KEY }, slowShow, signal);
   assert.deepEqual(order, ["flushed", "mark"]);
 });
 
@@ -172,6 +172,6 @@ test("each event is shown as one line: pretty-printed JSON is compacted, and oth
 
 test("another agent's unreadable agent.json doesn't stop this agent's events", async () => {
   const { inbox, run } = await setUp([message("d1")], [marked]);
-  inbox.fail.loadAgents = new Error("couldn't read ~/.inbots/agents/a2/agent.json (not an agent)");
+  inbox.fail.readAgents = new Error("couldn't read ~/.inbots/agents/a2/agent.json (not an agent)");
   assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
 });

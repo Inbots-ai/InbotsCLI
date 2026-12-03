@@ -237,11 +237,11 @@ test("Ctrl-C while webhooks are being turned on: those calls finish, every one i
   assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
 });
 
-test("Ctrl-C before the agents load: no webhook is turned on", async () => {
+test("Ctrl-C before the agents are read: no webhook is turned on", async () => {
   const t = setUp([agent("a1")], { clearWebhook: [{ ok: true, data: { status: "pointed_elsewhere" } }] });
-  const loadAgents = t.inbox.loadAgents;
-  t.inbox.loadAgents = async (s) => {
-    const agents = await loadAgents(s);
+  const readAgents = t.inbox.readAgents;
+  t.inbox.readAgents = async (s) => {
+    const agents = await readAgents(s);
     t.controller.abort();
     return agents;
   };
@@ -271,9 +271,9 @@ test("webhook calls run at once: a slow agent doesn't hold up the others, at sta
   assert.deepEqual(done.webhooks.map((w) => [w.result, w.reason]), [["off", undefined], ["off", undefined]]);
 });
 
-test("loadAgents throws at start: rejects, both servers closed, lock released", async () => {
+test("readAgents throws at start: rejects, both servers closed, lock released", async () => {
   const t = setUp([agent("a1")], {});
-  t.inbox.fail.loadAgents = new Error("~/.inbots/agents/a1/agent.json isn't valid JSON");
+  t.inbox.fail.readAgents = new Error("~/.inbots/agents/a1/agent.json isn't valid JSON");
   await assert.rejects(t.run(), { message: /agent\.json/ });
   assert.deepEqual(t.order, ["control up", "hooks up 7777", "hooks down", "control down"]);
   assert.equal(t.lock.holder, undefined);
@@ -334,10 +334,10 @@ test("an agent.json broken while running is still turned off at stop, from the c
   assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a1", "off"]]);
 });
 
-test("loadAgents throws at stop: the agents read at start are turned off, reload_failed is recorded, the lock released", async () => {
+test("readAgents throws at stop: the agents read at start are turned off, reload_failed is recorded, the lock released", async () => {
   const t = setUp([agent("a1"), agent("a2")], { setWebhook: [set(SECRET_1), set(SECRET_2)], clearWebhook: [cleared, cleared] });
   const done = await run(t, () => {
-    t.inbox.fail.loadAgents = new Error("Can't read ~/.inbots/agents (disk gone).");
+    t.inbox.fail.readAgents = new Error("Can't read ~/.inbots/agents (disk gone).");
     t.stop();
   });
   assert.ok(done.ok);
@@ -370,10 +370,10 @@ test("not signed in: nothing starts", async () => {
   assert.deepEqual(t.lock.calls, []);
 });
 
-test("clean-up runs at start: stuck events go back to their queue", async () => {
+test("clean-up runs at start: stuck events are requeued", async () => {
   const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
   await run(t, () => {
-    assert.ok(t.inbox.calls.some((c) => c.method === "returnStuckEvents"));
+    assert.ok(t.inbox.calls.some((c) => c.method === "requeueStuckEvents"));
     assert.ok(t.inbox.calls.some((c) => c.method === "deleteOldSeen"));
     t.stop();
   });
