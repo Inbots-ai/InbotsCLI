@@ -279,3 +279,61 @@ test("a positional help, or --help after --, is passed to the command as an argu
 test("command help with no usage, options or example is the summary and -h, --help", () => {
   assert.equal(commandHelpText(recordingCommand("Check this machine", 0)), "Check this machine\n\nOptions:\n  -h, --help   Show this help\n");
 });
+
+// A group with a default, like listen: `listen --url x` runs the default, `listen status` the subcommand.
+function groupWithDefault() {
+  const listen = { ...recordingCommand("Receive your agents' messages", 5), usage: "Usage: inbots listen --url <url>" };
+  const status = recordingCommand("Show the listener", 6);
+  const group: CommandGroup = { summary: "Run the listener", subcommands: { status }, defaultCommand: listen };
+  return { table: { listen: group }, group, listen, status };
+}
+
+test("a group with a default runs the default when given only flags, with every argument", async () => {
+  const { table, listen, status } = groupWithDefault();
+  assert.equal(await run(table, ["listen", "--url", "x"]), 5);
+  assert.deepEqual(listen.calls, [["--url", "x"]]);
+  assert.deepEqual(status.calls, []);
+});
+
+test("a group with a default runs the default when given nothing, so its own usage error can answer", async () => {
+  const { table, listen } = groupWithDefault();
+  assert.equal(await run(table, ["listen"]), 5);
+  assert.deepEqual(listen.calls, [[]]);
+});
+
+test("a group with a default still runs a named subcommand", async () => {
+  const { table, listen, status } = groupWithDefault();
+  assert.equal(await run(table, ["listen", "status", "--json"]), 6);
+  assert.deepEqual(status.calls, [["--json"]]);
+  assert.deepEqual(listen.calls, []);
+});
+
+test("a group with a default: an unknown word is an unknown command, exit 2, never the default", async () => {
+  const { table, group, listen } = groupWithDefault();
+  const io = captureIo();
+  assert.equal(await run(table, ["listen", "stauts"], io), 2);
+  assert.match(io.stderr, /^Unknown command "listen stauts"\.\n/);
+  assert.ok(io.stderr.endsWith(groupHelpText("listen", group)));
+  assert.deepEqual(listen.calls, []);
+});
+
+test("a group with a default: help, --help and -h print the default's help, then the subcommands, and run nothing", async () => {
+  const { table, group, listen } = groupWithDefault();
+  for (const argv of [["listen", "help"], ["listen", "--help"], ["listen", "-h"]]) {
+    const io = captureIo();
+    assert.equal(await run(table, argv, io), 0, argv.join(" "));
+    assert.equal(io.stdout, groupHelpText("listen", group), argv.join(" "));
+  }
+  assert.ok(groupHelpText("listen", group).startsWith(commandHelpText(listen)));
+  assert.match(groupHelpText("listen", group), /\nCommands:\n {2}status +Show the listener\n/);
+  assert.deepEqual(listen.calls, []);
+});
+
+test("a group with a default is listed once in top-level help, and its debug line names the group", async () => {
+  const { table } = groupWithDefault();
+  assert.equal(helpText(table).match(/^ {2}listen /gm)?.length, 1);
+  const recorded = fakeDebugLog();
+  await dispatch(table, ["listen", "--url", "x"], captureIo(), new AbortController().signal, recorded.log);
+  assert.deepEqual(recorded.events.map(({ event, fields }) => [event, fields.command]), [["command.start", "listen"], ["command.end", "listen"]]);
+  recorded.assertNoSecrets([]);
+});

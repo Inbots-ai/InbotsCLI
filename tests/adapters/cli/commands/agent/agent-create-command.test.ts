@@ -11,7 +11,7 @@ import { fakeSecretStore } from "../../../../support/fake-secret-store.ts";
 const TOKEN = "inb_cli_secret-token-value";
 const API_KEY = "inb_agent_key_0123456789abcdef";
 const WORKSPACE = "cmx2a7k3q0001jd6j8f2w9xyz";
-const ARGS = ["research-bot", "--workspace", WORKSPACE];
+const ARGS = ["--name", "research-bot", "--workspace", WORKSPACE];
 const AGENT = { id: "cmx9f", username: "research-bot", description: null, apiKey: API_KEY };
 
 const created: ApiResult<AgentCreation> = { ok: true, data: { status: "created", agent: AGENT } };
@@ -145,14 +145,14 @@ const FAILURES: { row: string; setUp: SetUp; text: string; reason: string; exitC
   {
     row: "Inbots unreachable before anything was sent",
     setUp: { answers: [fail("unavailable", "couldn't reach www.inbots.co (ECONNREFUSED)")] },
-    text: `Can't reach Inbots (couldn't reach www.inbots.co (ECONNREFUSED)). No agent was created.\n\nTo try again, run:\n  inbots agent create research-bot --workspace ${WORKSPACE}\n`,
+    text: `Can't reach Inbots (couldn't reach www.inbots.co (ECONNREFUSED)). No agent was created.\n\nTo try again, run:\n  inbots agent create --name research-bot --workspace ${WORKSPACE}\n`,
     reason: "unavailable",
     exitCode: 1,
   },
   {
     row: "any other 4xx",
     setUp: { answers: [fail("rejected", "HTTP 403: Forbidden")] },
-    text: `Inbots turned down the request (HTTP 403: Forbidden). No agent was created.\n\nTo try again, run:\n  inbots agent create research-bot --workspace ${WORKSPACE}\n`,
+    text: `Inbots turned down the request (HTTP 403: Forbidden). No agent was created.\n\nTo try again, run:\n  inbots agent create --name research-bot --workspace ${WORKSPACE}\n`,
     reason: "rejected",
     exitCode: 1,
   },
@@ -195,15 +195,22 @@ test("--json's message is the headline the text shows: our words for name_taken,
 
 test("the retry line single-quotes odd arguments, so a copied $ or backtick stays literal", async () => {
   const { stderr } = await run([...ARGS, "--description", "costs $5, it's `cheap`"], { answers: [fail("rejected", "HTTP 403: Forbidden")] });
-  assert.ok(stderr.endsWith(`  inbots agent create research-bot --workspace ${WORKSPACE} --description 'costs $5, it'\\''s \`cheap\`'\n`), stderr);
+  assert.ok(stderr.endsWith(`  inbots agent create --name research-bot --workspace ${WORKSPACE} --description 'costs $5, it'\\''s \`cheap\`'\n`), stderr);
 });
 
-test("a missing name, a missing --workspace, an extra name or an unknown flag prints the usage, sends nothing and exits 2", async () => {
-  for (const args of [["--workspace", WORKSPACE], ["research-bot"], ["research-bot", "other-bot", "--workspace", WORKSPACE], [...ARGS, "--colour"]]) {
+test("a missing --name, a missing --workspace, a positional name or an unknown flag prints why and the usage, sends nothing and exits 2", async () => {
+  const cases: [string[], string][] = [
+    [["--workspace", WORKSPACE], "Missing --name <name>."],
+    [["--name", "research-bot"], "Missing --workspace <id>. Run 'inbots workspace list' to see your workspace ids."],
+    [["research-bot", "--workspace", WORKSPACE], "Unexpected argument 'research-bot'."],
+    [[...ARGS, "--colour"], "Unknown option '--colour'"],
+  ];
+  for (const [args, why] of cases) {
     const { exitCode, stdout, stderr, api } = await run(args);
     assert.equal(exitCode, 2, args.join(" "));
     assert.equal(stdout, "");
-    assert.ok(stderr.endsWith("Usage: inbots agent create <name> --workspace <id> [options]\n"), stderr);
+    assert.ok(stderr.startsWith(why), stderr);
+    assert.ok(stderr.endsWith("\n\nUsage: inbots agent create --name <name> --workspace <id> [options]\n"), stderr);
     assert.deepEqual(api.calls, []);
   }
 });
