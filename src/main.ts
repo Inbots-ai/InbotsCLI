@@ -47,7 +47,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   let corePorts: CorePorts | undefined;
   const ports = () => (corePorts ??= buildCorePorts(io, debug, file()));
   let localPorts: LocalPorts | undefined;
-  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildListenPorts(inbotsDir, debug, file())) });
+  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildLocalPorts(inbotsDir, debug, file())) });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -101,8 +101,7 @@ function buildCorePorts(io: Io, debug: DebugLog, file: SecretStore): CorePorts {
   };
 }
 
-
-function buildListenPorts(inbotsDir: string, debug: DebugLog, file: SecretStore): LocalPorts {
+function buildLocalPorts(inbotsDir: string, debug: DebugLog, file: SecretStore): LocalPorts {
   return {
     inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }),
     lock: createFileListenerLock({ dir: inbotsDir, debug }),

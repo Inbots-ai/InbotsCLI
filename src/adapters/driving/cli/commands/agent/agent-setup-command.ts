@@ -84,13 +84,14 @@ function report(outcome: SetUpAgentOutcome, context: ReportContext, io: Io): num
         again,
       );
     }
-    case "key_outcome_unknown":
-      fail(
+    case "key_outcome_unknown": {
+      const code = fail(
         "",
         `Inbots may have made a new key for ${outcome.agent.username}, but it didn't arrive. Its old key may have stopped working.`,
         { label: "To get a working key, run:", command: setUpCommand(context.agentId, true) },
       );
-      return context.cancelled ? 130 : 1;
+      return context.cancelled ? 130 : code;
+    }
     case "failed": {
       const changeNote =
         outcome.step === "find" ? "Nothing was changed."
