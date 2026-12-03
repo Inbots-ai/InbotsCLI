@@ -174,7 +174,7 @@ const FAILURES: { row: string; args?: string[]; setUp: SetUp; text: string; reas
   {
     row: "failed, webhook",
     setUp: { script: { ...FOUND, setWebhook: [fail("rejected", "HTTP 403: Forbidden")] }, listener: LISTENER },
-    text: `Inbots turned down the request (HTTP 403: Forbidden). research-bot is saved here, but its webhook isn't on. Its key is unchanged.${retry(ARGS)}`,
+    text: `Inbots turned down the request (HTTP 403: Forbidden). research-bot is saved here, but its webhook may not be on. Its key is unchanged.${retry(ARGS)}`,
     reason: "rejected",
   },
   {

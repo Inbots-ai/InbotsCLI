@@ -95,7 +95,7 @@ function report(outcome: SetUpAgentOutcome, context: ReportContext, io: Io): num
     case "failed": {
       const changeNote =
         outcome.step === "find" ? "Nothing was changed."
-        : outcome.step === "webhook" ? `${outcome.agent.username} is saved here, but its webhook isn't on. Its key is unchanged.`
+        : outcome.step === "webhook" ? `${outcome.agent.username} is saved here, but its webhook may not be on. Its key is unchanged.`
         : "It's set up here and its old key still works.";
       // The --json reason is the failure's type, as in every command; the note says which step it was.
       return writeFailure(io, toSharedFailure(outcome), { json, retryCommand: retry, changeNote });

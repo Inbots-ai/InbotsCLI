@@ -42,10 +42,10 @@ export function writeCommandFailure(io: Io, json: boolean, { reason, headline, r
  * create and a new key can lose an answer that changed something, and both say so themselves.
  */
 export function toSharedFailure(
-  failure: { status: "not_signed_in" } | { status: "sign_in_unreadable"; reason: string } | { status: "failed"; failure: ApiFailure },
+  outcome: { status: "not_signed_in" } | { status: "sign_in_unreadable"; reason: string } | { status: "failed"; failure: ApiFailure },
 ): SharedFailure {
-  if (failure.status !== "failed") return failure;
-  const { type, reason } = failure.failure;
+  if (outcome.status !== "failed") return outcome;
+  const { type, reason } = outcome.failure;
   return { status: "failed", failure: { type: type === "outcome_unknown" ? "unavailable" : type, reason } };
 }
 

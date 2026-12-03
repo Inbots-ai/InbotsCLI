@@ -93,8 +93,8 @@ test("--json: the workspace, each agent with setUpHere, and damaged with its rea
   assert.deepEqual(JSON.parse(stdout), {
     workspace: RESEARCH,
     agents: [
-      { id: "a1", username: "research-bot", description: "Reads papers", setUpHere: "yes" },
-      { id: "a2", username: "scout", description: null, setUpHere: "no" },
+      { id: "a1", username: "research-bot", description: "Reads papers", setUpHere: "set_up" },
+      { id: "a2", username: "scout", description: null, setUpHere: "not_set_up" },
       { id: "a3", username: "old-bot", description: "Reads papers", setUpHere: "damaged" },
     ],
     damaged: [{ id: "a3", reason: "not valid JSON" }],

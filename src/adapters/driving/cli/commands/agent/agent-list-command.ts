@@ -7,7 +7,9 @@ import { damagedAgentsText, toSharedFailure, typedCommand, writeCommandFailure, 
 import { formatTable } from "../../table-output.ts";
 
 const USAGE = "Usage: inbots agent list --workspace <id> [options]";
+// The table's words; --json uses machine words, so a wording change here can't break a script.
 const SET_UP_HERE: Record<AgentRow["here"], string> = { set_up: "yes", not_set_up: "no", unreadable: "damaged" };
+const SET_UP_HERE_JSON: Record<AgentRow["here"], string> = { set_up: "set_up", not_set_up: "not_set_up", unreadable: "damaged" };
 
 export function createAgentListCommand(deps: { ports: () => ListAgentsPorts }): Command {
   return {
@@ -39,7 +41,7 @@ export function createAgentListCommand(deps: { ports: () => ListAgentsPorts }): 
       const { workspace, agents, unreadable } = outcome;
       if (json) {
         // A fixed shape the CLI owns; a damaged agent's path stays in debug.
-        const rows = agents.map(({ agent: { id, username, description }, here }) => ({ id, username, description, setUpHere: SET_UP_HERE[here] }));
+        const rows = agents.map(({ agent: { id, username, description }, here }) => ({ id, username, description, setUpHere: SET_UP_HERE_JSON[here] }));
         io.writeOut(`${JSON.stringify({ workspace, agents: rows, damaged: unreadable.map(({ id, reason }) => ({ id, reason })) })}\n`);
         return 0;
       }

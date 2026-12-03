@@ -43,11 +43,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
   // serves both: the picker's fallback and the signing secrets.
   const inbotsDir = join(homedir(), ".inbots");
   let fileStore: SecretStore | undefined;
-  const file = () => (fileStore ??= createFileSecretStore({ path: join(inbotsDir, "credentials.json"), platform: process.platform, warn: io.writeErr, debug }));
+  const fileSecretStore = () => (fileStore ??= createFileSecretStore({ path: join(inbotsDir, "credentials.json"), platform: process.platform, warn: io.writeErr, debug }));
   let corePorts: CorePorts | undefined;
-  const ports = () => (corePorts ??= buildCorePorts(io, debug, file()));
+  const ports = () => (corePorts ??= buildCorePorts(io, debug, fileSecretStore()));
   let localPorts: LocalPorts | undefined;
-  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildLocalPorts(inbotsDir, debug, file())) });
+  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildLocalPorts(inbotsDir, debug, fileSecretStore())) });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
