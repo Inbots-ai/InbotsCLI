@@ -97,8 +97,8 @@ test("a shared core file importing a use-case group is a violation", () => {
 test("driving-not-driven: a driving adapter importing a driven one is a violation, import type included", () => {
   for (const clause of ["import { createHttpInbotsApi }", "import type { HttpInbotsApiOptions }"]) {
     assertOneViolation(
-      [{ path: "src/adapters/driving/cli/commands/agent/create-command.ts", source: `${clause} from "../../../../driven/http-inbots-api.ts";` }],
-      "src/adapters/driving/cli/commands/agent/create-command.ts:1 imports src/adapters/driven/http-inbots-api.ts (driving-not-driven",
+      [{ path: "src/adapters/driving/cli/commands/agent/agent-create-command.ts", source: `${clause} from "../../../../driven/http-inbots-api.ts";` }],
+      "src/adapters/driving/cli/commands/agent/agent-create-command.ts:1 imports src/adapters/driven/http-inbots-api.ts (driving-not-driven",
     );
   }
 });
@@ -110,7 +110,7 @@ test("a driving adapter importing core, ports, other driving files and node: mod
     'import type { Command } from "../../command-dispatch.ts";',
     'import { parseArgs } from "node:util";',
   ].join("\n");
-  assert.deepEqual(violationsIn("src/adapters/driving/cli/commands/agent/create-command.ts", source), []);
+  assert.deepEqual(violationsIn("src/adapters/driving/cli/commands/agent/agent-create-command.ts", source), []);
 });
 
 test("driven-not-inward: a driven adapter importing core, a driving adapter or main.ts is a violation", () => {

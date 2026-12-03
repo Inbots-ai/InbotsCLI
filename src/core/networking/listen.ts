@@ -13,6 +13,7 @@ import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
 import { hookUrl } from "../listener-address.ts";
+import { errorMessage, isAbortError } from "../caught-error.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
 import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
@@ -21,6 +22,10 @@ const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
 // One deadline for all agents' webhook calls, run at once so a slow agent can't starve the others. Not
 // the run's signal: turning them off runs after Ctrl-C has fired it.
 const WEBHOOKS_TIMEOUT_MS = 15_000;
+const DAMAGED_REASON = "its settings on this machine are damaged";
+// A throw here is a bug or a local failure; its message (maybe a path) goes to debug only.
+const TOO_LONG_REASON = "it took too long"; // the 15 s webhook deadline fired
+const UNEXPECTED_REASON = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export type ListenPorts = {
   api: Pick<InbotsApi, "setWebhook" | "clearWebhook">;
@@ -55,11 +60,16 @@ export type ListenRequest = {
   force: boolean;
   servers: ListenServers;
   onStarted?: (started: { listener: ListenerInfo; webhooks: WebhookChange[] }) => void;
+  // Once per event, after it's answered, so the command can print a line for it. Never changes the answer.
+  onEvent?: (agentId: string, outcome: EventOutcome) => void;
 };
+
+// failed: receiveEvent threw (a full disk, an unreadable credentials.json); the hook answers 5xx.
+export type EventOutcome = ReceiveResult | { status: "failed" };
 
 // on/off: changed. skipped: at stop, the webhook already points elsewhere (another machine took the agent
 // over) or the agent is gone from Inbots, so it's left alone. failed: the call failed, the server refused
-// it (an archived agent, a bad URL), or the secret couldn't be saved; reason says why.
+// it (an archived agent, a bad URL), or the secret couldn't be saved; reason says why, in plain words.
 // An agent whose agent.json can't be read is always failed: without the file there's no workspace to call with.
 export type WebhookChange =
   | { agent: Agent; result: "on" | "off" | "skipped" | "failed"; reason?: string }
@@ -118,7 +128,18 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const finished = await ports.inbox.finishInterruptedWrites(signal);
 
     const eventSignal = new AbortController().signal; // events finish even while stopping
-    const started = await request.servers.startHookServer(request.port, (event) => receiveEvent(ports, event, eventSignal));
+    const started = await request.servers.startHookServer(request.port, (event) =>
+      receiveEvent(ports, event, eventSignal).then(
+        (result) => {
+          reportEvent(event.agentId, result);
+          return result;
+        },
+        (error: unknown) => {
+          reportEvent(event.agentId, { status: "failed" });
+          throw error;
+        },
+      ),
+    );
     if (!started.ok) return { ok: false, failure: { type: "port_in_use", port: request.port } };
     hooks = started;
     ports.debug("listen.started", { port: request.port, finished_writes: finished });
@@ -128,13 +149,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const atStart = await ports.inbox.readAgents(signal);
     const startDeadline = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
     const webhooksOn: WebhookChange[] = [
-      ...atStart.unreadable.map((unreadable) => ({
-        unreadable,
-        result: "failed" as const,
-        // Setup needs the workspace, which is what the broken file lost, so the user gets it from the dashboard.
-        // No restart: with a listener running, setup turns the webhook on and saves the secret itself.
-        reason: `couldn't read ${unreadable.path} (${unreadable.reason}), so its webhook wasn't turned on; run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>`,
-      })),
+      // No restart needed after the fix: with a listener running, setup turns the webhook on itself.
+      ...atStart.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED_REASON })),
       ...(signal.aborted ? [] : await Promise.all(atStart.agents.map((agent) => turnOn(agent, startDeadline)))),
     ];
     await recordFailures(webhooksOn, "on");
@@ -154,11 +170,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const shutdown = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
     const toTurnOff = await agentsToTurnOff(atStart, shutdown);
     const webhooksOff: WebhookChange[] = [
-      ...toTurnOff.unreadable.map((unreadable) => ({
-        unreadable,
-        result: "failed" as const,
-        reason: `couldn't read ${unreadable.path} (${unreadable.reason}); its webhook may still point here, so run inbots agent setup ${unreadable.id} --workspace <workspace id from the dashboard>, then run listen again`,
-      })),
+      // Its webhook may still point here; the command tells the user to set it up again.
+      ...toTurnOff.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED_REASON })),
       ...(await Promise.all(toTurnOff.agents.map((agent) => turnOff(agent, shutdown)))),
     ];
     await recordFailures(webhooksOff, "off");
@@ -177,10 +190,17 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       if (!set.ok) return { agent, result: "failed", reason: set.failure.reason };
       if (set.data.status === "not_found") return { agent, result: "failed", reason: "the agent is no longer on Inbots" };
       if (set.data.status === "refused") return { agent, result: "failed", reason: set.data.message };
-      await ports.signingSecrets.write(signingSecretName(agent.id), set.data.secret, callSignal);
+      try {
+        await ports.signingSecrets.write(signingSecretName(agent.id), set.data.secret, callSignal);
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: errorMessage(error) });
+        return { agent, result: "failed", reason: "couldn't save its secret on this machine" };
+      }
       return { agent, result: "on" };
     } catch (error) {
-      return { agent, result: "failed", reason: error instanceof Error ? error.message : String(error) };
+      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: errorMessage(error) });
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
     }
   }
 
@@ -192,7 +212,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       if (!cleared.ok) return { agent, result: "failed", reason: cleared.failure.reason };
       return { agent, result: cleared.data.status === "cleared" ? "off" : "skipped" };
     } catch (error) {
-      return { agent, result: "failed", reason: error instanceof Error ? error.message : String(error) };
+      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "off", reason: errorMessage(error) });
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
     }
   }
 
@@ -203,7 +224,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     try {
       now = await ports.inbox.readAgents(stopSignal);
     } catch (error) {
-      ports.debug("listen.reload_failed", { reason: error instanceof Error ? error.message : String(error) });
+      ports.debug("listen.reload_failed", { reason: errorMessage(error) });
       return atStart;
     }
     const fromStart = new Map(atStart.agents.map((agent) => [agent.id, agent]));
@@ -217,8 +238,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const failed = changes.filter((change) => change.result === "failed");
     for (const change of changes) ports.debug(`listen.webhook_${turning}`, { agent_id: agentId(change), result: change.result });
     if (failed.length === 0) return;
-    const names = failed.map((change) => `${"agent" in change ? change.agent.username : change.unreadable.id} (${change.reason})`).join(", ");
-    await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${names}` } }).catch(() => undefined);
+    await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't turn the webhook ${turning} for ${whoFailed(failed)}` } }).catch(() => undefined);
   }
 
   async function cleanUp(): Promise<void> {
@@ -231,13 +251,30 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       ports.debug("listen.clean_up", { requeued, deleted });
     } catch (error) {
       if (signal.aborted) return;
-      const reason = error instanceof Error ? error.message : String(error);
-      ports.debug("listen.clean_up_failed", { reason });
-      await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: `Couldn't clean up the event queues: ${reason}` } }).catch(() => undefined);
+      ports.debug("listen.clean_up_failed", { reason: errorMessage(error) });
+      await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: "Couldn't clean up the event queues" } }).catch(() => undefined);
     } finally {
       cleaning = false;
     }
   }
+
+  // A printer that throws must never change what the hook server answers.
+  function reportEvent(agentId: string, outcome: EventOutcome): void {
+    try {
+      request.onEvent?.(agentId, outcome);
+    } catch (error) {
+      ports.debug("listen.on_event_failed", { reason: errorMessage(error) });
+    }
+  }
+}
+
+// Names only: reasons can be long. An unreadable agent has no name, so those are counted once:
+// "bot-a1, bot-a2 and 2 agents whose settings are damaged".
+function whoFailed(failed: WebhookChange[]): string {
+  const names = failed.flatMap((change) => ("agent" in change ? [change.agent.username] : []));
+  const damaged = failed.length - names.length;
+  const parts = [names.join(", "), damaged === 0 ? "" : damaged === 1 ? "an agent whose settings are damaged" : `${damaged} agents whose settings are damaged`];
+  return parts.filter((part) => part !== "").join(" and ");
 }
 
 function agentId(change: WebhookChange): string {

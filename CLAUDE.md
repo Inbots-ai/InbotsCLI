@@ -28,8 +28,8 @@ src/
                              agent.ts (the Agent type), agent-inbox.ts, listener-lock.ts
   adapters/
     driving/                 code that calls the core
-      cli/                   command-dispatch.ts, failure-output.ts, open-in-browser.ts
-        commands/<group>/    one file per command, e.g. commands/auth/login-command.ts
+      cli/                   command-dispatch.ts, failure-output.ts, table-output.ts, open-in-browser.ts
+        commands/<group>/    one file per command, prefixed with its group, e.g. commands/auth/auth-login-command.ts
     driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts,
                              folder-agent-inbox.ts, file-listener-lock.ts
       secret-store/          a port with several implementations gets a folder
@@ -70,7 +70,7 @@ enough; with none, it goes in the file of the code that uses it.
 
 | Test | Passes: own file | Fails: stays with its user |
 |------|------------------|----------------------------|
-| 1. It stands on its own: someone would open it alone to understand or change one thing. | `login.ts`, `logout-command.ts`, `ports/secret-store.ts` | `SecretStoreUnavailableError` means nothing without the picker, so it lives in `secret-store-picker.ts`. |
+| 1. It stands on its own: someone would open it alone to understand or change one thing. | `login.ts`, `auth-logout-command.ts`, `ports/secret-store.ts` | `SecretStoreUnavailableError` means nothing without the picker, so it lives in `secret-store-picker.ts`. |
 | 2. It changes for its own reasons: its usual edits don't force an edit next door. | `http-inbots-api.ts` changes with the server contract, `auth-command-messages.ts` with the wording. | The ROUTES table and zod schemas change only with `http-inbots-api.ts`, so they stay in it. |
 | 3. It has, or deserves, its own test file. | `keychain-secret-store.ts`, `secret-store-picker.ts`, `open-in-browser.ts` | `KEYCHAIN_TIMEOUT_MS` is tested in the keychain store's tests, so it lives in that store. |
 | 4. A structural reason forces it, written in a comment at the file's top. | `node-version-check.ts` must import nothing, so `bin.ts` can run it before anything else fails on an old Node. | "It might be reused later." No file is split out for reuse that doesn't exist yet. |

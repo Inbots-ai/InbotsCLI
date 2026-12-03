@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dispatch, runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
-import { createWorkspaceListCommand, workspaceTable } from "../../../../../src/adapters/driving/cli/commands/workspace/list-command.ts";
+import { createWorkspaceListCommand } from "../../../../../src/adapters/driving/cli/commands/workspace/workspace-list-command.ts";
 import { CLI_SIGN_IN_SECRET_NAME, encodeCliSignIn } from "../../../../../src/core/stored-cli-sign-in.ts";
 import type { ApiFailure, Workspace } from "../../../../../src/ports/inbots-api.ts";
 import { fakeDebugLog } from "../../../../support/fake-debug-log.ts";
@@ -45,19 +45,6 @@ test("prints an aligned NAME / ID / ROLE table on stdout in the server's order, 
   });
   assert.deepEqual(secrets.calls.map(({ method }) => method), ["read"], "nothing is written or removed");
   debug.assertNoSecrets([TOKEN]);
-});
-
-test("never cuts a cell: a long name or id widens its column instead", () => {
-  const long = { id: `cmx${"9".repeat(60)}`, name: "n".repeat(80), role: "member" as const };
-  const lines = workspaceTable([long]).split("\n");
-  assert.equal(lines[1], `${long.name}   ${long.id}   member`);
-});
-
-test("escapes control characters in a name as \\uXXXX, so a newline or terminal escape can't break the table", () => {
-  const table = workspaceTable([{ id: "w1", name: "evil\nname\u001b[31m​", role: "owner" }]);
-  const escaped = "evil\\u000aname\\u001b[31m\\u200b";
-  assert.equal(table, `${"NAME".padEnd(escaped.length)}   ID   ROLE\n${escaped}   w1   owner\n`);
-  assert.equal(table.split("\n").length, 3, "one header, one row, and the final newline");
 });
 
 test("--json prints a bare array of id, name and role, indented by 2, and nothing on stderr", async () => {

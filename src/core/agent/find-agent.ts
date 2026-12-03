@@ -1,4 +1,5 @@
-// The workspace and agent a user picked by id, looked up on the server. Shared by list-agents and set-up-agent.
+// The workspace and agent a user picked by id, looked up on the server. findWorkspace is shared by
+// list-agents and create-agent; findAgent is set-up-agent's.
 import type { Agent } from "../../ports/agent.ts";
 import type { AgentWorkspace, ApiFailure, InbotsApi } from "../../ports/inbots-api.ts";
 
@@ -26,18 +27,26 @@ export async function findWorkspace(
   return workspace === undefined ? { status: "workspace_not_found" } : { status: "found", workspace: { id: workspace.id, name: workspace.name } };
 }
 
-/** By id only: names are for output. */
+/**
+ * By id only, in every workspace the user is in: there's no server lookup by agent id, so this is
+ * listWorkspaces, then listAgents per workspace until one has it. A workspace whose list fails makes the whole
+ * find failed, never not_found: the agent may be in that workspace.
+ */
 export async function findAgent(
-  api: Pick<InbotsApi, "listAgents">,
+  api: Pick<InbotsApi, "listWorkspaces" | "listAgents">,
   token: string,
-  workspace: AgentWorkspace,
   agentId: string,
   signal: AbortSignal,
 ): Promise<AgentFind> {
-  const listed = await api.listAgents(token, workspace, signal);
-  if (!listed.ok) return { status: "failed", failure: listed.failure };
-  const match = listed.data.find((candidate) => candidate.id === agentId);
-  if (match === undefined) return { status: "not_found" };
-  const { archived, ...agent } = match; // archived is the server's, never stored
-  return { status: archived ? "archived" : "found", agent };
+  const workspaces = await api.listWorkspaces(token, signal);
+  if (!workspaces.ok) return { status: "failed", failure: workspaces.failure };
+  for (const { id, name } of workspaces.data) {
+    const listed = await api.listAgents(token, { id, name }, signal);
+    if (!listed.ok) return { status: "failed", failure: listed.failure };
+    const match = listed.data.find((candidate) => candidate.id === agentId);
+    if (match === undefined) continue;
+    const { archived, ...agent } = match; // archived is the server's, never stored
+    return { status: archived ? "archived" : "found", agent };
+  }
+  return { status: "not_found" };
 }
