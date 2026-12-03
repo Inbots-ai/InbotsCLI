@@ -10,6 +10,7 @@ import type { DebugLog } from "../../ports/debug-log.ts";
 import type { ApiFailure, InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
+import { errorMessage, isAbortError, UNEXPECTED_ERROR } from "../caught-error.ts";
 import { hookUrl } from "../listener-address.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
@@ -29,7 +30,8 @@ export type SetUpAgentRequest = { agentId: string; newKey: boolean };
 // step names where it broke, so the message can say what was and wasn't changed. agent is there once the
 // find has found it, so the message can name it.
 export type SetUpAgentOutcome =
-  | { status: "set_up"; agent: Agent; webhook: "on" | "listener_not_running"; apiKey?: string }
+  // listenerUrl: the running listener's public URL, there when webhook is on, so the command can name it.
+  | { status: "set_up"; agent: Agent; webhook: "on" | "listener_not_running"; listenerUrl?: string; apiKey?: string }
   | { status: "not_signed_in" }
   | { status: "sign_in_unreadable"; reason: string }
   // find: in none of the user's workspaces. webhook, new_key: deleted on the server since the find.
@@ -54,8 +56,6 @@ const WRITE_ERROR_WORDS: Record<string, string> = {
   ENOSPC: "the disk is full",
   EROFS: "the disk is read-only",
 };
-// The same words listen uses for an error it can't name.
-const UNEXPECTED_ERROR = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequest, signal: AbortSignal): Promise<SetUpAgentOutcome> {
   const stored = await readCliSignIn(ports.secrets, signal);
@@ -79,6 +79,7 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   // saveAgent before readState: a listener that claims the lock after this read loads its agents after the
   // save, so it turns this webhook on itself. Swapping the two would let an agent fall between them.
   let webhook: "on" | "listener_not_running" = "listener_not_running";
+  let listenerUrl: string | undefined;
   const listener = await ports.lock.readState();
   if (listener.status === "running") {
     const set = await ports.api.setWebhook(token, agent.workspace, agent.id, hookUrl(listener.listener.url, agent.id), signal);
@@ -89,10 +90,12 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
     const secretSaved = await saved(ports, agent, "secret", () => ports.signingSecrets.write(signingSecretName(agent.id), secret, signal));
     if (secretSaved !== undefined) return secretSaved;
     webhook = "on";
+    listenerUrl = listener.listener.url;
   }
 
   ports.debug("agent.set_up", { workspace_id: agent.workspace.id, agent_id: agent.id, webhook, new_key: request.newKey });
-  if (!request.newKey) return { status: "set_up", agent, webhook };
+  const setUp = { status: "set_up", agent, webhook, ...(listenerUrl === undefined ? {} : { listenerUrl }) } as const;
+  if (!request.newKey) return setUp;
 
   const issued = await ports.api.rotateAgentKey(token, agent.workspace, agent.id, signal);
   if (!issued.ok) {
@@ -102,7 +105,7 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   }
   if (issued.data.status === "not_found") return { status: "not_found", step: "new_key", agent };
   if (issued.data.status === "refused") return { status: "refused", step: "new_key", agent, message: issued.data.message };
-  return { status: "set_up", agent, webhook, apiKey: issued.data.apiKey };
+  return { ...setUp, apiKey: issued.data.apiKey };
 }
 
 /** A local write that failed is not_saved with a plain reason; Ctrl-C still rejects with AbortError. */
@@ -116,8 +119,8 @@ async function saved(
     await write();
     return undefined;
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") throw error;
-    const message = error instanceof Error ? error.message : String(error);
+    if (isAbortError(error)) throw error;
+    const message = errorMessage(error);
     // An adapter that wraps the fs error keeps it as the cause, so a full disk still says so.
     const code = codeOf(error) ?? (error instanceof Error ? codeOf(error.cause) : undefined);
     ports.debug("agent.not_saved", { agent_id: agent.id, step, code: code ?? "none", message });

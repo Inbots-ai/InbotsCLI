@@ -13,8 +13,9 @@ export type Command = {
   run(args: string[], io: Io, signal: AbortSignal): Promise<number>;
 };
 
-// One level of subcommands only: `inbots auth login`.
-export type CommandGroup = { summary: string; subcommands: Record<string, Command> };
+// One level of subcommands only: `inbots auth login`. defaultCommand runs when the group is given no
+// subcommand or only flags, so `inbots listen --url x` and `inbots listen status` both work.
+export type CommandGroup = { summary: string; subcommands: Record<string, Command>; defaultCommand?: Command };
 
 const HELP_ARGS = ["help", "--help", "-h"];
 // On a command only the flags ask for help: a positional "help" is an argument.
@@ -45,7 +46,14 @@ export async function dispatch(
   if (!("subcommands" in commandOrGroup)) return runLogged(name, commandOrGroup, rest);
 
   const [subName, ...subArgs] = rest;
-  if (subName === undefined || HELP_ARGS.includes(subName)) {
+  const { defaultCommand } = commandOrGroup;
+  if (subName !== undefined && HELP_ARGS.includes(subName)) {
+    io.writeOut(groupHelpText(name, commandOrGroup));
+    return 0;
+  }
+  // A flag can't name a subcommand, so it belongs to the default.
+  if (defaultCommand !== undefined && (subName === undefined || subName.startsWith("-"))) return runLogged(name, defaultCommand, rest);
+  if (subName === undefined) {
     io.writeOut(groupHelpText(name, commandOrGroup));
     return 0;
   }
@@ -83,11 +91,10 @@ export function helpText(commandTable: Record<string, Command | CommandGroup>): 
   );
 }
 
+// With a default, its own help comes first, since `inbots <group> --help` is what a user types to learn it.
 export function groupHelpText(name: string, group: CommandGroup): string {
-  return (
-    `Usage: inbots ${name} <command> [options]\n\nCommands:\n${summaryLines(group.subcommands)}` +
-    `\nRun 'inbots ${name} <command> --help' for more.\n`
-  );
+  const head = group.defaultCommand === undefined ? `Usage: inbots ${name} <command> [options]\n` : commandHelpText(group.defaultCommand);
+  return `${head}\nCommands:\n${summaryLines(group.subcommands)}\nRun 'inbots ${name} <command> --help' for more.\n`;
 }
 
 // The gh/npm/clig.dev layout: summary, Usage, Options, Example.

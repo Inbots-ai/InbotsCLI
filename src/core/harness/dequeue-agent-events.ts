@@ -8,6 +8,7 @@ import type { Agent } from "../../ports/agent.ts";
 import type { AgentInbox } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
+import { errorMessage, isAbortError } from "../caught-error.ts";
 
 export type DequeueAgentEventsPorts = {
   inbox: Pick<AgentInbox, "readAgent" | "takeNextEvent" | "deleteEvent">;
@@ -45,8 +46,8 @@ export async function dequeueAgentEvents(
   try {
     agent = await ports.inbox.readAgent(request.agentId, signal);
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") throw error;
-    const reason = error instanceof Error ? error.message : String(error);
+    if (isAbortError(error)) throw error;
+    const reason = errorMessage(error);
     ports.debug("events.damaged", { agent_id: request.agentId, reason });
     return { status: "damaged", reason };
   }

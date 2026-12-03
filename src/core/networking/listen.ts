@@ -13,7 +13,7 @@ import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
 import { hookUrl } from "../listener-address.ts";
-import { errorMessage, isAbortError } from "../caught-error.ts";
+import { errorMessage, isAbortError, UNEXPECTED_ERROR } from "../caught-error.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
 import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
@@ -23,9 +23,7 @@ const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
 // the run's signal: turning them off runs after Ctrl-C has fired it.
 const WEBHOOKS_TIMEOUT_MS = 15_000;
 const DAMAGED_REASON = "its settings on this machine are damaged";
-// A throw here is a bug or a local failure; its message (maybe a path) goes to debug only.
 const TOO_LONG_REASON = "it took too long"; // the 15 s webhook deadline fired
-const UNEXPECTED_REASON = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export type ListenPorts = {
   api: Pick<InbotsApi, "setWebhook" | "clearWebhook">;
@@ -200,7 +198,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       return { agent, result: "on" };
     } catch (error) {
       ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: errorMessage(error) });
-      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_ERROR };
     }
   }
 
@@ -213,7 +211,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       return { agent, result: cleared.data.status === "cleared" ? "off" : "skipped" };
     } catch (error) {
       ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "off", reason: errorMessage(error) });
-      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_ERROR };
     }
   }
 

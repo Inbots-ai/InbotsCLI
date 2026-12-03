@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { damagedAgentsText, setUpCommand, writeCommandFailure, writeFailure, type SharedFailure } from "../../../src/adapters/driving/cli/failure-output.ts";
+import { damagedAgentsText, setUpCommand, toSharedFailure, typedCommand, writeCommandFailure, writeFailure, type SharedFailure } from "../../../src/adapters/driving/cli/failure-output.ts";
 
 function write(failure: SharedFailure, options: { json?: boolean; changeNote?: string } = {}) {
   const err: string[] = [];
@@ -70,4 +70,19 @@ test("damagedAgentsText: nothing for none, singular for one, plural with one com
     "2 agents can't receive messages: their settings on this machine are damaged.\n\nTo fix them, set each up again:\n" +
       "  inbots agent setup --agent a1\n  inbots agent setup --agent a2\n",
   );
+});
+
+test("toSharedFailure: a lost answer is unavailable; other failures and the sign-in outcomes pass through", () => {
+  assert.deepEqual(toSharedFailure({ status: "failed", failure: { type: "outcome_unknown", reason: "timeout" } }), {
+    status: "failed",
+    failure: { type: "unavailable", reason: "timeout" },
+  });
+  assert.deepEqual(toSharedFailure({ status: "failed", failure: { type: "rejected", reason: "HTTP 403" } }), { status: "failed", failure: { type: "rejected", reason: "HTTP 403" } });
+  assert.deepEqual(toSharedFailure({ status: "not_signed_in" }), { status: "not_signed_in" });
+  assert.deepEqual(toSharedFailure({ status: "sign_in_unreadable", reason: "bad" }), { status: "sign_in_unreadable", reason: "bad" });
+});
+
+test("typedCommand: plain words as typed; anything else single-quoted, with a ' inside escaped", () => {
+  assert.equal(typedCommand("inbots agent setup", ["--agent", "a1", "--new-key"]), "inbots agent setup --agent a1 --new-key");
+  assert.equal(typedCommand("inbots agent create", ["--description", "it's $5 `now`"]), "inbots agent create --description 'it'\\''s $5 `now`'");
 });

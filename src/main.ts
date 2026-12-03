@@ -4,6 +4,8 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import pkg from "../package.json" with { type: "json" };
+import { createFileListenerLock } from "./adapters/driven/file-listener-lock.ts";
+import { createFolderAgentInbox } from "./adapters/driven/folder-agent-inbox.ts";
 import { createHttpInbotsApi } from "./adapters/driven/http-inbots-api.ts";
 import { createFileSecretStore } from "./adapters/driven/secret-store/file-secret-store.ts";
 import { createKeychainSecretStore } from "./adapters/driven/secret-store/keychain-secret-store.ts";
@@ -11,14 +13,24 @@ import { createSecretStorePicker } from "./adapters/driven/secret-store/secret-s
 import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-log.ts";
 import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
 import { createAgentCreateCommand } from "./adapters/driving/cli/commands/agent/agent-create-command.ts";
+import { createAgentListCommand } from "./adapters/driving/cli/commands/agent/agent-list-command.ts";
+import { createAgentSetupCommand } from "./adapters/driving/cli/commands/agent/agent-setup-command.ts";
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/auth-login-command.ts";
 import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/auth-logout-command.ts";
 import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/workspace-list-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
 import type { CorePorts } from "./core/core-ports.ts";
+import type { AgentInbox } from "./ports/agent-inbox.ts";
 import type { DebugLog } from "./ports/debug-log.ts";
+import type { ListenerLock } from "./ports/listener-lock.ts";
+import type { SecretStore } from "./ports/secret-store.ts";
 
 const PRODUCTION_API_URL = "https://www.inbots.co";
+
+// What the agent and listen commands add to the core ports: this machine's agents, the listener lock, and
+// the agents' signing secrets, which always live in credentials.json because the listener reads them on
+// every event.
+type LocalPorts = { inbox: AgentInbox; lock: ListenerLock; signingSecrets: SecretStore };
 
 export async function main(argv: string[], io: Io): Promise<number> {
   // One controller for the whole run. After the first Ctrl-C the listener is gone,
@@ -27,9 +39,15 @@ export async function main(argv: string[], io: Io): Promise<number> {
   process.once("SIGINT", () => controller.abort());
 
   const debug = process.env.INBOTS_DEBUG === "1" ? createStderrDebugLog(io.writeErr, () => new Date()) : NO_DEBUG;
-  // Built on first use, so help and --version never load the keychain.
+  // Built on first use, so help and --version never load the keychain or touch ~/.inbots. One file store
+  // serves both: the picker's fallback and the signing secrets.
+  const inbotsDir = join(homedir(), ".inbots");
+  let fileStore: SecretStore | undefined;
+  const file = () => (fileStore ??= createFileSecretStore({ path: join(inbotsDir, "credentials.json"), platform: process.platform, warn: io.writeErr, debug }));
   let corePorts: CorePorts | undefined;
-  const ports = () => (corePorts ??= buildCorePorts(io, debug));
+  const ports = () => (corePorts ??= buildCorePorts(io, debug, file()));
+  let localPorts: LocalPorts | undefined;
+  const agentPorts = () => ({ ...ports(), ...(localPorts ??= buildListenPorts(inbotsDir, debug, file())) });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -50,18 +68,21 @@ export async function main(argv: string[], io: Io): Promise<number> {
       subcommands: { list: createWorkspaceListCommand({ ports }) },
     },
     agent: {
-      summary: "Create agents for your workspaces",
-      subcommands: { create: createAgentCreateCommand({ ports }) },
+      summary: "Create your agents and set them up on this machine",
+      subcommands: {
+        create: createAgentCreateCommand({ ports }),
+        list: createAgentListCommand({ ports: agentPorts }),
+        setup: createAgentSetupCommand({ ports: agentPorts }),
+      },
     },
   };
   return dispatch(commands, argv, io, controller.signal, debug);
 }
 
-function buildCorePorts(io: Io, debug: DebugLog): CorePorts {
+function buildCorePorts(io: Io, debug: DebugLog, file: SecretStore): CorePorts {
   const platform = process.platform;
   const warn = io.writeErr;
   const keychain = createKeychainSecretStore({ platform, debug });
-  const file = createFileSecretStore({ path: join(homedir(), ".inbots", "credentials.json"), platform, warn, debug });
   return {
     api: createHttpInbotsApi({
       baseUrl: process.env.INBOTS_API_URL || PRODUCTION_API_URL,
@@ -80,3 +101,11 @@ function buildCorePorts(io: Io, debug: DebugLog): CorePorts {
   };
 }
 
+
+function buildListenPorts(inbotsDir: string, debug: DebugLog, file: SecretStore): LocalPorts {
+  return {
+    inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }),
+    lock: createFileListenerLock({ dir: inbotsDir, debug }),
+    signingSecrets: file,
+  };
+}
