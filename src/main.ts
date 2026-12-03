@@ -56,7 +56,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   const localPorts = () => ({ ...(builtLocalPorts ??= buildLocalPorts(inbotsDir, debug, fileSecretStore())), debug });
   const agentPorts = () => ({ ...ports(), ...localPorts() });
   // agent events runs on every harness hook: no picker, no keychain, no sign-in, only the inbox and the API.
-  const eventsPorts = () => ({ inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }), api: buildApi(debug), debug });
+  const agentEventsPorts = () => ({ inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }), api: buildApi(debug), debug });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -80,7 +80,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       summary: "Create your agents and set them up on this machine",
       subcommands: {
         create: createAgentCreateCommand({ ports }),
-        events: createAgentEventsCommand({ ports: eventsPorts, agentKey: () => process.env.INBOTS_AGENT_KEY, show: writeLine }),
+        events: createAgentEventsCommand({ ports: agentEventsPorts, agentKey: () => process.env.INBOTS_AGENT_KEY, show: writeLine }),
         list: createAgentListCommand({ ports: agentPorts }),
         setup: createAgentSetupCommand({ ports: agentPorts }),
       },
