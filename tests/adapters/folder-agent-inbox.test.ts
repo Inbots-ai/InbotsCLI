@@ -122,14 +122,16 @@ test("a corrupt, wrong-shaped or unreadable agent.json is listed with its path a
   assert.deepEqual((await inbox.readAgents(signal)).unreadable, [{ id: AGENT.id, path, reason: "EISDIR" }]);
 });
 
-test("a corrupt agent.json for one agent leaves readAgent working for the others, and names its path for itself", async () => {
-  const { inbox, root } = await freshInbox();
+test("a corrupt agent.json for one agent leaves readAgent working for the others; its error is plain words and the path goes to debug", async () => {
+  const { inbox, root, debug } = await freshInbox();
   const broken = { ...AGENT, id: "ag2" };
   await inbox.saveAgent(AGENT, signal);
   await inbox.saveAgent(broken, signal);
   await writeFile(join(root, broken.id, "agent.json"), "{cut off");
   assert.deepEqual(await inbox.readAgent(AGENT.id, signal), AGENT);
-  await assert.rejects(inbox.readAgent(broken.id, signal), (error: Error) => error.message.includes(join(root, broken.id, "agent.json")));
+  const path = join(root, broken.id, "agent.json");
+  await assert.rejects(inbox.readAgent(broken.id, signal), (error: Error) => error.message.startsWith("this agent's settings on this machine are damaged (") && !error.message.includes(root));
+  assert.deepEqual(debug.events.find((e) => e.event === "inbox.read_agent_failed")?.fields.path, path);
   assert.deepEqual((await inbox.readAgents(signal)).agents, [AGENT]);
 });
 

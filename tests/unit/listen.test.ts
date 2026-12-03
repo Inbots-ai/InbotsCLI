@@ -110,18 +110,42 @@ test("one refused, missing or failing agent is recorded and skipped; the others 
     ]);
     t.stop();
   });
-  assert.match(t.lock.activity.lastError?.message ?? "", /bot-a1 \(This agent is archived\.\).*bot-a2.*bot-a3/);
+  assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for bot-a1, bot-a2, bot-a3");
   assert.equal(t.signingSecrets.secrets.size, 1, "only a4's secret is saved");
 });
 
-test("a secret that can't be saved fails that agent loudly; the listener keeps running", async () => {
+test("a secret that can't be saved fails that agent loudly in plain words; the path and reason go to debug; the listener keeps running", async () => {
   const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
   t.signingSecrets.fail.write = new Error("Can't write ~/.inbots/credentials.json (disk full).");
   await run(t, (started) => {
-    assert.deepEqual(started.webhooks.map((w) => [w.result, w.reason]), [["failed", "Can't write ~/.inbots/credentials.json (disk full)."]]);
+    assert.deepEqual(started.webhooks.map((w) => [w.result, w.reason]), [["failed", "couldn't save its secret on this machine"]]);
     t.stop();
   });
-  assert.match(t.lock.activity.lastError?.message ?? "", /disk full/);
+  assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for bot-a1");
+  assert.deepEqual(t.debug.events.find((e) => e.event === "listen.webhook_failed")?.fields, { agent_id: "a1", turning: "on", reason: "Can't write ~/.inbots/credentials.json (disk full)." });
+});
+
+test("the webhook deadline firing (AbortError) at start or stop says it took too long, never an unexpected error", async () => {
+  const deadline = () => Object.assign(new Error("The operation was aborted due to timeout"), { name: "AbortError" });
+  const t = setUp([agent("a1"), agent("a2")], {
+    setWebhook: [set(SECRET_1), set(SECRET_2)],
+    clearWebhook: [
+      () => {
+        throw deadline();
+      },
+      cleared,
+    ],
+  });
+  t.signingSecrets.fail.write = deadline();
+  const done = await run(t, (started) => {
+    assert.deepEqual(started.webhooks.map((w) => [idOf(w), w.result, w.reason]), [
+      ["a1", "failed", "it took too long"],
+      ["a2", "failed", "it took too long"],
+    ]);
+    t.stop();
+  });
+  assert.ok(done.ok);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result, w.reason]), [["a1", "failed", "it took too long"], ["a2", "off", undefined]]);
 });
 
 test("at stop, a webhook another machine took over (pointed_elsewhere) or a gone agent is skipped silently", async () => {
@@ -158,10 +182,67 @@ test("events reaching the hook server are checked and queued while it runs", asy
     const { createHmac } = await import("node:crypto");
     const body = '{"event":"message.created"}';
     const signature = `sha256=${createHmac("sha256", SECRET_1).update(body).digest("hex")}`;
-    assert.deepEqual(await t.event({ agentId: "a1", body, signature }), { status: "accepted" });
+    assert.deepEqual(await t.event({ agentId: "a1", body, signature }), { status: "accepted", agent: agent("a1") });
     t.stop();
   });
   assert.equal(t.inbox.queues.get("a1")?.length, 1);
+});
+
+test("onEvent gets each event's agent id and outcome after it's answered; a duplicate too", async () => {
+  const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
+  const seen: [string, string][] = [];
+  await run(
+    t,
+    async () => {
+      const { createHmac } = await import("node:crypto");
+      const body = '{"event":"message.created"}';
+      const signature = `sha256=${createHmac("sha256", SECRET_1).update(body).digest("hex")}`;
+      await t.event({ agentId: "a1", body, signature });
+      await t.event({ agentId: "a1", body, signature });
+      await t.event({ agentId: "a1", body, signature: "sha256=00" });
+      await t.event({ agentId: "a9", body, signature });
+      t.stop();
+    },
+    { onEvent: (agentId, outcome) => void seen.push([agentId, outcome.status]) },
+  );
+  assert.deepEqual(seen, [
+    ["a1", "accepted"],
+    ["a1", "duplicate"],
+    ["a1", "bad_signature"],
+    ["a9", "unknown_agent"],
+  ]);
+});
+
+test("a receiveEvent throw reaches onEvent as failed, and the hook still rejects so it answers 5xx", async () => {
+  const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
+  const seen: string[] = [];
+  await run(
+    t,
+    async () => {
+      t.signingSecrets.fail.read = new Error("disk gone");
+      await assert.rejects(t.event({ agentId: "a1", body: "{}", signature: "sha256=00" }), /disk gone/);
+      t.stop();
+    },
+    { onEvent: (_agentId, outcome) => void seen.push(outcome.status) },
+  );
+  assert.deepEqual(seen, ["failed"]);
+});
+
+test("an onEvent that throws never changes the hook's answer", async () => {
+  const t = setUp([agent("a1")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
+  await run(
+    t,
+    async () => {
+      assert.deepEqual(await t.event({ agentId: "a9", body: "{}", signature: undefined }), { status: "unknown_agent" });
+      t.stop();
+    },
+    {
+      onEvent: () => {
+        throw new Error("stderr closed");
+      },
+    },
+  );
+  assert.ok(t.debug.events.some((e) => e.event === "listen.on_event_failed"));
 });
 
 test("another listener holds the lock: already_running, the control server closes, no hook server, nothing on Inbots", async () => {
@@ -302,26 +383,36 @@ test("a sign-in revoked before start: every agent fails with the reason, lastErr
       ["a1", "failed", "Your sign-in is no longer valid."],
       ["a2", "failed", "Your sign-in is no longer valid."],
     ]);
-    assert.match(t.lock.activity.lastError?.message ?? "", /webhook on for bot-a1 \(Your sign-in is no longer valid\.\), bot-a2/);
+    assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for bot-a1, bot-a2");
     t.stop();
   });
   assert.equal(t.signingSecrets.secrets.size, 0);
 });
 
-test("an unreadable agent.json at start: that agent is failed at start and stop with the fix; the others go on", async () => {
+test("an unreadable agent.json at start: that agent is failed at start and stop in plain words; the others go on", async () => {
   const t = setUp([agent("a1"), agent("a2")], { setWebhook: [set(SECRET_1)], clearWebhook: [cleared] });
   t.inbox.breakAgent("a2");
   const done = await run(t, (started) => {
     assert.deepEqual(started.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "on"]]);
-    assert.match(started.webhooks[0]?.reason ?? "", /couldn't read \/fake\/\.inbots\/agents\/a2\/agent\.json \(not an agent\), so its webhook wasn't turned on; run inbots agent setup a2 --workspace <workspace id from the dashboard>$/);
-    assert.match(t.lock.activity.lastError?.message ?? "", /webhook on for a2 \(couldn't read/);
+    assert.equal(started.webhooks[0]?.reason, "its settings on this machine are damaged");
+    assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for an agent whose settings are damaged");
     t.stop();
   });
   assert.ok(done.ok);
   assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a2", "failed"], ["a1", "off"]]);
-  assert.match(done.webhooks[0]?.reason ?? "", /may still point here, so run inbots agent setup a2 --workspace <workspace id from the dashboard>, then run listen again$/);
+  assert.equal(done.webhooks[0]?.reason, "its settings on this machine are damaged");
   assert.deepEqual(t.api.calls.map((call) => call.argument), [`a1 ${URL}/hooks/a1`, `a1 ${URL}/hooks/a1`], "nothing is called for a2");
-  assert.match(t.lock.activity.lastError?.message ?? "", /webhook off for a2/);
+  assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook off for an agent whose settings are damaged");
+});
+
+test("lastError names the readable agents and counts the damaged ones once", async () => {
+  const t = setUp([agent("a1"), agent("a2"), agent("a3")], { setWebhook: [{ ok: true, data: { status: "refused", message: "This agent is archived." } }], clearWebhook: [cleared] });
+  t.inbox.breakAgent("a2");
+  t.inbox.breakAgent("a3");
+  await run(t, () => {
+    assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook on for bot-a1 and 2 agents whose settings are damaged");
+    t.stop();
+  });
 });
 
 test("an agent.json broken while running is still turned off at stop, from the copy read at start", async () => {
@@ -346,7 +437,7 @@ test("readAgents throws at stop: the agents read at start are turned off, reload
   assert.equal(t.lock.holder, undefined);
 });
 
-test("clearWebhook throws for one agent at stop: that agent is failed with the reason, the others are still turned off", async () => {
+test("clearWebhook throws for one agent at stop: that agent is failed in plain words, the reason goes to debug, the others are still turned off", async () => {
   const t = setUp([agent("a1"), agent("a2")], {
     setWebhook: [set(SECRET_1), set(SECRET_2)],
     clearWebhook: [
@@ -358,8 +449,9 @@ test("clearWebhook throws for one agent at stop: that agent is failed with the r
   });
   const done = await run(t, () => t.stop());
   assert.ok(done.ok);
-  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result, w.reason]), [["a1", "failed", "socket hang up"], ["a2", "off", undefined]]);
-  assert.match(t.lock.activity.lastError?.message ?? "", /webhook off for bot-a1 \(socket hang up\)/);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result, w.reason]), [["a1", "failed", "an unexpected error (INBOTS_DEBUG=1 shows it)"], ["a2", "off", undefined]]);
+  assert.equal(t.lock.activity.lastError?.message, "Couldn't turn the webhook off for bot-a1");
+  assert.deepEqual(t.debug.events.find((e) => e.event === "listen.webhook_failed")?.fields, { agent_id: "a1", turning: "off", reason: "socket hang up" });
   assert.equal(t.lock.holder, undefined);
 });
 
