@@ -59,7 +59,7 @@ function setUp(agents: Agent[], script: Script, options: { holder?: ListenerInfo
       debug.assertNoSecrets([TOKEN, SECRET_1, SECRET_2, ...(lock.stopToken ? [lock.stopToken] : [])]);
     }
   };
-  return { inbox, api, signingSecrets, lock, order, controller, run, stop: () => onStop?.(), event: (e: ReceivedEvent) => onEvent!(e) };
+  return { inbox, api, signingSecrets, lock, debug, order, controller, run, stop: () => onStop?.(), event: (e: ReceivedEvent) => onEvent!(e) };
 }
 
 test("start: control server, claim with its port, hook server, webhooks on with each secret saved; stop: off, servers down, lock released", async () => {
@@ -332,6 +332,35 @@ test("an agent.json broken while running is still turned off at stop, from the c
   });
   assert.ok(done.ok);
   assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a1", "off"]]);
+});
+
+test("loadAgents throws at stop: the agents read at start are turned off, reload_failed is recorded, the lock released", async () => {
+  const t = setUp([agent("a1"), agent("a2")], { setWebhook: [set(SECRET_1), set(SECRET_2)], clearWebhook: [cleared, cleared] });
+  const done = await run(t, () => {
+    t.inbox.fail.loadAgents = new Error("Can't read ~/.inbots/agents (disk gone).");
+    t.stop();
+  });
+  assert.ok(done.ok);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result]), [["a1", "off"], ["a2", "off"]]);
+  assert.deepEqual(t.debug.events.find((e) => e.event === "listen.reload_failed")?.fields, { reason: "Can't read ~/.inbots/agents (disk gone)." });
+  assert.equal(t.lock.holder, undefined);
+});
+
+test("clearWebhook throws for one agent at stop: that agent is failed with the reason, the others are still turned off", async () => {
+  const t = setUp([agent("a1"), agent("a2")], {
+    setWebhook: [set(SECRET_1), set(SECRET_2)],
+    clearWebhook: [
+      () => {
+        throw new Error("socket hang up");
+      },
+      cleared,
+    ],
+  });
+  const done = await run(t, () => t.stop());
+  assert.ok(done.ok);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result, w.reason]), [["a1", "failed", "socket hang up"], ["a2", "off", undefined]]);
+  assert.match(t.lock.activity.lastError?.message ?? "", /webhook off for bot-a1 \(socket hang up\)/);
+  assert.equal(t.lock.holder, undefined);
 });
 
 test("not signed in: nothing starts", async () => {

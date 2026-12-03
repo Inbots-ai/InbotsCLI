@@ -90,6 +90,19 @@ test("a live pid whose control port answers with another instanceId is a reused 
   assert.deepEqual(await lock.claim(info("new", 1), OTHER_TOKEN), { ok: true });
 });
 
+test("a live pid whose control port answers with something that isn't JSON isn't a listener: the lock is stale", async (t) => {
+  const { lock } = await setUp(t);
+  const other = createServer((_request, response) => void response.end("<html>not a listener</html>"));
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  t.after(() => {
+    other.closeAllConnections();
+    return new Promise<void>((resolve) => other.close(() => resolve()));
+  });
+  await lock.claim(info("old", (other.address() as AddressInfo).port), TOKEN); // process.pid: alive
+  assert.deepEqual(await lock.claim(info("new", 1), OTHER_TOKEN), { ok: true });
+});
+
 test("an unreadable lock file (a crash mid-write) is stale", async (t) => {
   const { lock, dir } = await setUp(t);
   await writeFile(join(dir, "listener.lock"), "{not json");
