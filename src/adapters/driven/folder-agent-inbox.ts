@@ -38,7 +38,7 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
   }
 
   return {
-    async loadAgents(signal) {
+    async readAgents(signal) {
       signal.throwIfAborted();
       const agents: Agent[] = [];
       const unreadable: UnreadableAgent[] = [];
@@ -50,11 +50,11 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
         if (typeof read === "string") unreadable.push({ id, path, reason: read });
         else agents.push(read);
       }
-      debug("inbox.load", { agents: agents.length, unreadable: unreadable.length });
+      debug("inbox.read_agents", { agents: agents.length, unreadable: unreadable.length });
       return { agents, unreadable };
     },
 
-    async loadAgent(agentId, signal) {
+    async readAgent(agentId, signal) {
       signal.throwIfAborted();
       if (!SAFE_NAME.test(agentId)) return undefined;
       const path = join(folder(agentId), "agent.json");
@@ -131,17 +131,17 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       return finished;
     },
 
-    async returnStuckEvents(now, signal) {
+    async requeueStuckEvents(now, signal) {
       signal.throwIfAborted();
-      let returned = 0;
+      let requeued = 0;
       for (const id of await agentIds()) {
         for (const name of await olderThan(folder(id, "taken"), now.getTime() - STUCK_AFTER_MS)) {
           await rename(join(folder(id, "taken"), name), join(folder(id, "queue"), name)).catch(ifMissing(undefined));
-          returned++;
+          requeued++;
         }
       }
-      debug("inbox.return_stuck", { returned });
-      return returned;
+      debug("inbox.requeue_stuck", { requeued });
+      return requeued;
     },
 
     async deleteOldSeen(now, signal) {
@@ -168,7 +168,7 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
           if (isCode(error, "ENOENT")) continue; // another reader took it first
           throw error;
         }
-        // The clock for returnStuckEvents starts now. ponytail: seen/<key> is the same file, so its
+        // The clock for requeueStuckEvents starts now. ponytail: seen/<key> is the same file, so its
         // 7 days restart too; a key kept a little longer is harmless.
         const time = new Date();
         await utimes(taken, time, time);
@@ -179,14 +179,14 @@ export function createFolderAgentInbox(options: { root: string; debug: DebugLog 
       return undefined;
     },
 
-    async finishEvent(event, signal) {
+    async deleteEvent(event, signal) {
       signal.throwIfAborted();
       if (!SAFE_NAME.test(event.agentId) || event.id.includes("/") || event.id.includes("\\")) return;
       await unlink(join(folder(event.agentId, "taken"), event.id)).catch(ifMissing(undefined));
-      debug("inbox.finish", { agent: event.agentId });
+      debug("inbox.delete_event", { agent: event.agentId });
     },
 
-    async countUnread(agentId, signal) {
+    async countUnreadEvents(agentId, signal) {
       signal.throwIfAborted();
       if (!SAFE_NAME.test(agentId)) return 0;
       return (await names(folder(agentId, "queue"))).length;

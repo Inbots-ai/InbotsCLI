@@ -1,7 +1,7 @@
 // Takes AgentInbox's place in core tests: in memory, records its calls and can be told to fail. It passes
 // the same contract suite as folder-agent-inbox (tests/unit/fake-agent-inbox.test.ts).
 // Like the folder's file times, takenAt and seen are stamped with the real clock (Date.now()), while
-// returnStuckEvents and deleteOldSeen compare with the `now` passed in: pass Date.now() + an age, or use
+// requeueStuckEvents and deleteOldSeen compare with the `now` passed in: pass Date.now() + an age, or use
 // mock.timers. A fixed past `now` makes everything look new.
 import type { Agent } from "../../src/ports/agent.ts";
 import type { AgentInbox, TakenEvent, UnreadableAgent } from "../../src/ports/agent-inbox.ts";
@@ -15,7 +15,7 @@ export type FakeAgentInbox = AgentInbox & {
   queues: Map<string, { id: string; body: string }[]>;
   taken: Map<string, { event: TakenEvent; takenAt: number }>;
   seen: Map<string, number>; // `${agentId}/${key}` → when first queued
-  /** Agents whose agent.json is "broken": listed as unreadable by loadAgents, thrown by loadAgent. */
+  /** Agents whose agent.json is "broken": listed as unreadable by readAgents, thrown by readAgent. */
   unreadable: Map<string, UnreadableAgent>;
   /** Breaks one agent's file, as a corrupt agent.json would; its queue stays. */
   breakAgent(agentId: string, reason?: string): void;
@@ -52,12 +52,12 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
       agents.delete(agentId);
       unreadable.set(agentId, { id: agentId, path: `/fake/.inbots/agents/${agentId}/agent.json`, reason });
     },
-    async loadAgents(signal) {
-      record("loadAgents", signal);
+    async readAgents(signal) {
+      record("readAgents", signal);
       return { agents: [...agents.values()], unreadable: [...unreadable.values()] };
     },
-    async loadAgent(agentId, signal) {
-      record("loadAgent", signal, agentId);
+    async readAgent(agentId, signal) {
+      record("readAgent", signal, agentId);
       const broken = unreadable.get(agentId);
       if (broken) throw new Error(`couldn't read ${broken.path} (${broken.reason}); run inbots agent setup again`);
       return agents.get(agentId);
@@ -81,8 +81,8 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
       record("finishInterruptedWrites", signal);
       return 0; // nothing in memory is ever half-written
     },
-    async returnStuckEvents(now, signal) {
-      record("returnStuckEvents", signal);
+    async requeueStuckEvents(now, signal) {
+      record("requeueStuckEvents", signal);
       let count = 0;
       for (const [id, { event, takenAt }] of taken) {
         if (now.getTime() - takenAt <= STUCK_AFTER_MS) continue;
@@ -112,12 +112,12 @@ export function fakeAgentInbox(initialAgents: Agent[] = []): FakeAgentInbox {
       taken.set(`${agentId}/${next.id}`, { event, takenAt: Date.now() });
       return event;
     },
-    async finishEvent(event, signal) {
-      record("finishEvent", signal, event.agentId);
+    async deleteEvent(event, signal) {
+      record("deleteEvent", signal, event.agentId);
       taken.delete(`${event.agentId}/${event.id}`);
     },
-    async countUnread(agentId, signal) {
-      record("countUnread", signal, agentId);
+    async countUnreadEvents(agentId, signal) {
+      record("countUnreadEvents", signal, agentId);
       return queues.get(agentId)?.length ?? 0;
     },
   };

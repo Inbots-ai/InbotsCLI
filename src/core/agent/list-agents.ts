@@ -10,7 +10,7 @@ import { findWorkspace } from "./find-agent.ts";
 export type ListAgentsPorts = {
   api: Pick<InbotsApi, "listWorkspaces" | "listAgents">;
   secrets: Pick<SecretStore, "read">;
-  inbox: Pick<AgentInbox, "loadAgents">;
+  inbox: Pick<AgentInbox, "readAgents">;
   debug: DebugLog;
 };
 
@@ -36,7 +36,7 @@ export async function listAgents(ports: ListAgentsPorts, workspaceId: string, si
   const listed = await ports.api.listAgents(token, found.workspace, signal);
   if (!listed.ok) return { status: "failed", failure: listed.failure };
 
-  const local = await ports.inbox.loadAgents(signal);
+  const local = await ports.inbox.readAgents(signal);
   const setUp = new Set(local.agents.map((agent) => agent.id));
   const broken = new Set(local.unreadable.map((agent) => agent.id));
   const here = (id: string): AgentRow["here"] => (setUp.has(id) ? "set_up" : broken.has(id) ? "unreadable" : "not_set_up");

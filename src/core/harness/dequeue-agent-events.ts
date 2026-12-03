@@ -2,40 +2,40 @@
 // delivered on Inbots. Never signs in: the agent is found on this machine only, and marking uses the agent's
 // own key.
 //
-// The order per event is take → show → mark delivered → finish. Showing before marking means a crash can
+// The order per event is take → show → mark delivered → delete. Showing before marking means a crash can
 // show an event twice (it comes back from taken/), but never mark one delivered that nobody saw.
 import type { AgentInbox } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
 
-export type TakeAgentEventsPorts = {
-  inbox: Pick<AgentInbox, "loadAgent" | "takeNextEvent" | "finishEvent">;
+export type DequeueAgentEventsPorts = {
+  inbox: Pick<AgentInbox, "readAgent" | "takeNextEvent" | "deleteEvent">;
   api: Pick<InbotsApi, "markDelivered">;
   debug: DebugLog;
 };
 
 // agentKey: from INBOTS_AGENT_KEY; undefined when it isn't set, and then nothing can be marked.
-export type TakeAgentEventsRequest = { agentId: string; agentKey: string | undefined };
+export type DequeueAgentEventsRequest = { agentId: string; agentKey: string | undefined };
 
 // Each event that was shown but not marked delivered, so the command can warn: the dashboard will show
 // those messages stuck at notified.
 export type NotMarked = { deliveryId: string; reason: "no_agent_key" | "key_rejected" | "not_found" | "failed"; detail?: string };
 
-export type TakeAgentEventsOutcome = { status: "done"; shown: number; notMarked: NotMarked[] } | { status: "not_set_up" };
+export type DequeueAgentEventsOutcome = { status: "done"; shown: number; notMarked: NotMarked[] } | { status: "not_set_up" };
 
 /**
  * show writes one line (no newline in it) to the harness and resolves once the write is flushed, or
  * rejects if it fails. A write to a closed pipe doesn't throw at once, so a sync show would let an event be
  * marked delivered that the harness never got.
  */
-export async function takeAgentEvents(
-  ports: TakeAgentEventsPorts,
-  request: TakeAgentEventsRequest,
+export async function dequeueAgentEvents(
+  ports: DequeueAgentEventsPorts,
+  request: DequeueAgentEventsRequest,
   show: (eventLine: string) => Promise<void>,
   signal: AbortSignal,
-): Promise<TakeAgentEventsOutcome> {
+): Promise<DequeueAgentEventsOutcome> {
   // Only this agent's file: another agent's broken agent.json must not stop this hook.
-  if ((await ports.inbox.loadAgent(request.agentId, signal)) === undefined) return { status: "not_set_up" };
+  if ((await ports.inbox.readAgent(request.agentId, signal)) === undefined) return { status: "not_set_up" };
 
   let shown = 0;
   const notMarked: NotMarked[] = [];
@@ -62,10 +62,10 @@ export async function takeAgentEvents(
         } else if (marked.data.status === "not_found") notMarked.push({ deliveryId, reason: "not_found" });
       }
     }
-    await ports.inbox.finishEvent(event, signal);
+    await ports.inbox.deleteEvent(event, signal);
   }
 
-  ports.debug("events.taken", { agent_id: request.agentId, shown, not_marked: notMarked.length });
+  ports.debug("events.dequeued", { agent_id: request.agentId, shown, not_marked: notMarked.length });
   return { status: "done", shown, notMarked };
 }
 

@@ -6,14 +6,14 @@ import { fakeInbotsApi } from "../support/fake-inbots-api.ts";
 
 const WORKSPACE = { id: "w1", name: "Research" };
 const BOT: Agent = { id: "a1", username: "research-bot", description: null, workspace: WORKSPACE, webhookUrl: null };
-// An agent whose name is another agent's id: the id match must win.
+// An agent whose name is another agent's id: only the id matches.
 const TRICKY: Agent = { ...BOT, id: "a2", username: "a1" };
 const signal = new AbortController().signal;
 
-test("findAgent matches an id before a name, and a name otherwise", async () => {
+test("findAgent matches by id only, never by name", async () => {
   const api = fakeInbotsApi({ listAgents: [{ ok: true, data: [TRICKY, BOT] }, { ok: true, data: [TRICKY, BOT] }] });
   assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "found", agent: BOT });
-  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "found", agent: BOT });
+  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "not_found" });
 });
 
 test("findAgent: no match is not_found; an API failure is failed", async () => {
@@ -23,19 +23,9 @@ test("findAgent: no match is not_found; an API failure is failed", async () => {
   assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "failed", failure });
 });
 
-test("findAgent: an archived agent is archived, without the flag on the agent; a live agent's name wins", async () => {
-  const archivedBot = { ...BOT, archived: true };
-  const liveNamesake = { ...BOT, id: "a3" };
-  const api = fakeInbotsApi({
-    listAgents: [
-      { ok: true, data: [archivedBot] },
-      { ok: true, data: [archivedBot] },
-      { ok: true, data: [archivedBot, liveNamesake] },
-    ],
-  });
+test("findAgent: an archived agent is archived, without the flag on the agent", async () => {
+  const api = fakeInbotsApi({ listAgents: [{ ok: true, data: [{ ...BOT, archived: true }] }] });
   assert.deepEqual(await findAgent(api, "t", WORKSPACE, "a1", signal), { status: "archived", agent: BOT });
-  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "archived", agent: BOT });
-  assert.deepEqual(await findAgent(api, "t", WORKSPACE, "research-bot", signal), { status: "found", agent: liveNamesake });
 });
 
 test("findAgent strips archived: false, so a found agent is a plain Agent", async () => {
