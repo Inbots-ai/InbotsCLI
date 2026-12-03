@@ -13,6 +13,7 @@ import { createSecretStorePicker } from "./adapters/driven/secret-store/secret-s
 import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-log.ts";
 import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
 import { createAgentCreateCommand } from "./adapters/driving/cli/commands/agent/agent-create-command.ts";
+import { createAgentEventsCommand } from "./adapters/driving/cli/commands/agent/agent-events-command.ts";
 import { createAgentListCommand } from "./adapters/driving/cli/commands/agent/agent-list-command.ts";
 import { createAgentSetupCommand } from "./adapters/driving/cli/commands/agent/agent-setup-command.ts";
 import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/auth-login-command.ts";
@@ -27,6 +28,7 @@ import { startHookServer } from "./adapters/driving/http/hook-server.ts";
 import type { CorePorts } from "./core/core-ports.ts";
 import type { AgentInbox } from "./ports/agent-inbox.ts";
 import type { DebugLog } from "./ports/debug-log.ts";
+import type { InbotsApi } from "./ports/inbots-api.ts";
 import type { ListenerLock } from "./ports/listener-lock.ts";
 import type { SecretStore } from "./ports/secret-store.ts";
 
@@ -53,6 +55,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
   // This machine only, with no sign-in: listen status never builds the picker or the keychain store.
   const localPorts = () => ({ ...(builtLocalPorts ??= buildLocalPorts(inbotsDir, debug, fileSecretStore())), debug });
   const agentPorts = () => ({ ...ports(), ...localPorts() });
+  // agent events runs on every harness hook: no picker, no keychain, no sign-in, only the inbox and the API.
+  const eventsPorts = () => ({ inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }), api: buildApi(debug), debug });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -76,6 +80,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       summary: "Create your agents and set them up on this machine",
       subcommands: {
         create: createAgentCreateCommand({ ports }),
+        events: createAgentEventsCommand({ ports: eventsPorts, agentKey: () => process.env.INBOTS_AGENT_KEY, show: writeLine }),
         list: createAgentListCommand({ ports: agentPorts }),
         setup: createAgentSetupCommand({ ports: agentPorts }),
       },
@@ -103,11 +108,7 @@ function buildCorePorts(io: Io, debug: DebugLog, file: SecretStore): CorePorts {
   const warn = io.writeErr;
   const keychain = createKeychainSecretStore({ platform, debug });
   return {
-    api: createHttpInbotsApi({
-      baseUrl: process.env.INBOTS_API_URL || PRODUCTION_API_URL,
-      userAgent: `inbots-cli/${pkg.version} (${platform}; node ${process.versions.node})`,
-      debug,
-    }),
+    api: buildApi(debug),
     secrets: createSecretStorePicker(
       [
         { name: "keychain", store: keychain },
@@ -118,6 +119,22 @@ function buildCorePorts(io: Io, debug: DebugLog, file: SecretStore): CorePorts {
     ),
     debug,
   };
+}
+
+function buildApi(debug: DebugLog): InbotsApi {
+  return createHttpInbotsApi({
+    baseUrl: process.env.INBOTS_API_URL || PRODUCTION_API_URL,
+    userAgent: `inbots-cli/${pkg.version} (${process.platform}; node ${process.versions.node})`,
+    debug,
+  });
+}
+
+// One line to stdout, resolved once written, so an event is marked delivered only after the harness got it.
+// A closed pipe also emits "error" on stdout, which with no listener would crash the run before the
+// rejection is handled; the rejection is what reports it.
+function writeLine(line: string): Promise<void> {
+  if (process.stdout.listenerCount("error") === 0) process.stdout.on("error", () => {});
+  return new Promise((resolve, reject) => process.stdout.write(`${line}\n`, (error) => (error ? reject(error) : resolve())));
 }
 
 function buildLocalPorts(inbotsDir: string, debug: DebugLog, file: SecretStore): LocalPorts {
