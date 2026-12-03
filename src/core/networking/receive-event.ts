@@ -9,6 +9,7 @@ import type { AgentInbox } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
+import { errorMessage, isAbortError } from "../caught-error.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 
 export type ReceiveEventPorts = {
@@ -37,8 +38,8 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
   } catch (error) {
     // A throw (an unreadable credentials.json, a full disk) makes the hook server answer 5xx and Inbots
     // retries, so nothing is lost; noting it keeps listen status from looking healthy meanwhile.
-    if (!isAbort(error)) {
-      ports.debug("listen.event_failed", { agent_id: event.agentId, reason: reasonOf(error) });
+    if (!isAbortError(error)) {
+      ports.debug("listen.event_failed", { agent_id: event.agentId, reason: errorMessage(error) });
       await note({ lastError: `Couldn't save an event for ${agent?.username ?? "an agent"} on this machine; Inbots will retry` });
     }
     throw error;
@@ -48,8 +49,8 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
     try {
       agent = await ports.inbox.readAgent(event.agentId, signal);
     } catch (error) {
-      if (isAbort(error)) throw error;
-      ports.debug("listen.event_failed", { agent_id: event.agentId, reason: reasonOf(error) });
+      if (isAbortError(error)) throw error;
+      ports.debug("listen.event_failed", { agent_id: event.agentId, reason: errorMessage(error) });
       await note({ lastError: "An agent's settings on this machine are damaged" });
       return done({ status: "agent_unreadable" });
     }
@@ -89,17 +90,9 @@ export async function receiveEvent(ports: ReceiveEventPorts, event: ReceivedEven
         ...(activity.lastError === undefined ? {} : { lastError: { at, message: activity.lastError } }),
       });
     } catch (error) {
-      ports.debug("listen.activity_failed", { reason: reasonOf(error) });
+      ports.debug("listen.activity_failed", { reason: errorMessage(error) });
     }
   }
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 // X-Signature-256: "sha256=" + hex HMAC-SHA256 of the body with the agent's secret.

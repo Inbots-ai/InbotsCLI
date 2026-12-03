@@ -13,6 +13,7 @@ import type { InbotsApi } from "../../ports/inbots-api.ts";
 import type { ListenerInfo, ListenerLock } from "../../ports/listener-lock.ts";
 import type { SecretStore } from "../../ports/secret-store.ts";
 import { hookUrl } from "../listener-address.ts";
+import { errorMessage, isAbortError } from "../caught-error.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
 import { receiveEvent, type ReceivedEvent, type ReceiveResult } from "./receive-event.ts";
@@ -21,9 +22,10 @@ const CLEAN_UP_EVERY_MS = 2 * 60 * 1000;
 // One deadline for all agents' webhook calls, run at once so a slow agent can't starve the others. Not
 // the run's signal: turning them off runs after Ctrl-C has fired it.
 const WEBHOOKS_TIMEOUT_MS = 15_000;
-const DAMAGED = "its settings on this machine are damaged";
+const DAMAGED_REASON = "its settings on this machine are damaged";
 // A throw here is a bug or a local failure; its message (maybe a path) goes to debug only.
-const UNEXPECTED = "an unexpected error (INBOTS_DEBUG=1 shows it)";
+const TOO_LONG_REASON = "it took too long"; // the 15 s webhook deadline fired
+const UNEXPECTED_REASON = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export type ListenPorts = {
   api: Pick<InbotsApi, "setWebhook" | "clearWebhook">;
@@ -129,11 +131,11 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const started = await request.servers.startHookServer(request.port, (event) =>
       receiveEvent(ports, event, eventSignal).then(
         (result) => {
-          report(event.agentId, result);
+          reportEvent(event.agentId, result);
           return result;
         },
         (error: unknown) => {
-          report(event.agentId, { status: "failed" });
+          reportEvent(event.agentId, { status: "failed" });
           throw error;
         },
       ),
@@ -148,7 +150,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const startDeadline = AbortSignal.timeout(WEBHOOKS_TIMEOUT_MS);
     const webhooksOn: WebhookChange[] = [
       // No restart needed after the fix: with a listener running, setup turns the webhook on itself.
-      ...atStart.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED })),
+      ...atStart.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED_REASON })),
       ...(signal.aborted ? [] : await Promise.all(atStart.agents.map((agent) => turnOn(agent, startDeadline)))),
     ];
     await recordFailures(webhooksOn, "on");
@@ -169,7 +171,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     const toTurnOff = await agentsToTurnOff(atStart, shutdown);
     const webhooksOff: WebhookChange[] = [
       // Its webhook may still point here; the command tells the user to set it up again.
-      ...toTurnOff.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED })),
+      ...toTurnOff.unreadable.map((unreadable) => ({ unreadable, result: "failed" as const, reason: DAMAGED_REASON })),
       ...(await Promise.all(toTurnOff.agents.map((agent) => turnOff(agent, shutdown)))),
     ];
     await recordFailures(webhooksOff, "off");
@@ -191,14 +193,14 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       try {
         await ports.signingSecrets.write(signingSecretName(agent.id), set.data.secret, callSignal);
       } catch (error) {
-        if (isAbort(error)) throw error;
-        ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: reasonOf(error) });
+        if (isAbortError(error)) throw error;
+        ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: errorMessage(error) });
         return { agent, result: "failed", reason: "couldn't save its secret on this machine" };
       }
       return { agent, result: "on" };
     } catch (error) {
-      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: reasonOf(error) });
-      return { agent, result: "failed", reason: UNEXPECTED };
+      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "on", reason: errorMessage(error) });
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
     }
   }
 
@@ -210,8 +212,8 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       if (!cleared.ok) return { agent, result: "failed", reason: cleared.failure.reason };
       return { agent, result: cleared.data.status === "cleared" ? "off" : "skipped" };
     } catch (error) {
-      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "off", reason: reasonOf(error) });
-      return { agent, result: "failed", reason: UNEXPECTED };
+      ports.debug("listen.webhook_failed", { agent_id: agent.id, turning: "off", reason: errorMessage(error) });
+      return { agent, result: "failed", reason: isAbortError(error) ? TOO_LONG_REASON : UNEXPECTED_REASON };
     }
   }
 
@@ -222,7 +224,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
     try {
       now = await ports.inbox.readAgents(stopSignal);
     } catch (error) {
-      ports.debug("listen.reload_failed", { reason: reasonOf(error) });
+      ports.debug("listen.reload_failed", { reason: errorMessage(error) });
       return atStart;
     }
     const fromStart = new Map(atStart.agents.map((agent) => [agent.id, agent]));
@@ -251,7 +253,7 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
       ports.debug("listen.clean_up", { requeued, deleted });
     } catch (error) {
       if (signal.aborted) return;
-      ports.debug("listen.clean_up_failed", { reason: reasonOf(error) });
+      ports.debug("listen.clean_up_failed", { reason: errorMessage(error) });
       await ports.lock.recordActivity({ lastError: { at: new Date().toISOString(), message: "Couldn't clean up the event queues" } }).catch(() => undefined);
     } finally {
       cleaning = false;
@@ -259,21 +261,13 @@ export async function listen(ports: ListenPorts, request: ListenRequest, signal:
   }
 
   // A printer that throws must never change what the hook server answers.
-  function report(agentId: string, outcome: EventOutcome): void {
+  function reportEvent(agentId: string, outcome: EventOutcome): void {
     try {
       request.onEvent?.(agentId, outcome);
     } catch (error) {
-      ports.debug("listen.on_event_failed", { reason: reasonOf(error) });
+      ports.debug("listen.on_event_failed", { reason: errorMessage(error) });
     }
   }
-}
-
-function isAbort(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
-
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function agentId(change: WebhookChange): string {

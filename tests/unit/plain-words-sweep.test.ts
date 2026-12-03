@@ -5,6 +5,7 @@ import { readSourceFiles } from "../support/import-boundary-rules.ts";
 // Core and driven code write plain words only: the CLI owns every fix command, and paths go to debug.
 // Comments may name paths; code may not. A comment is `//` at a line start or after whitespace, so a
 // `https://` inside a string stays code.
+// Known limit: it catches the literal text only, not a path built with join(); behaviour tests cover those.
 const FORBIDDEN = ["inbots agent setup", "/.inbots/"];
 
 function codeOnly(source: string): string {

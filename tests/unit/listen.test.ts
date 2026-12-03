@@ -125,6 +125,29 @@ test("a secret that can't be saved fails that agent loudly in plain words; the p
   assert.deepEqual(t.debug.events.find((e) => e.event === "listen.webhook_failed")?.fields, { agent_id: "a1", turning: "on", reason: "Can't write ~/.inbots/credentials.json (disk full)." });
 });
 
+test("the webhook deadline firing (AbortError) at start or stop says it took too long, never an unexpected error", async () => {
+  const deadline = () => Object.assign(new Error("The operation was aborted due to timeout"), { name: "AbortError" });
+  const t = setUp([agent("a1"), agent("a2")], {
+    setWebhook: [set(SECRET_1), set(SECRET_2)],
+    clearWebhook: [
+      () => {
+        throw deadline();
+      },
+      cleared,
+    ],
+  });
+  t.signingSecrets.fail.write = deadline();
+  const done = await run(t, (started) => {
+    assert.deepEqual(started.webhooks.map((w) => [idOf(w), w.result, w.reason]), [
+      ["a1", "failed", "it took too long"],
+      ["a2", "failed", "it took too long"],
+    ]);
+    t.stop();
+  });
+  assert.ok(done.ok);
+  assert.deepEqual(done.webhooks.map((w) => [idOf(w), w.result, w.reason]), [["a1", "failed", "it took too long"], ["a2", "off", undefined]]);
+});
+
 test("at stop, a webhook another machine took over (pointed_elsewhere) or a gone agent is skipped silently", async () => {
   const t = setUp([agent("a1"), agent("a2")], {
     setWebhook: [set(SECRET_1), set(SECRET_2)],
