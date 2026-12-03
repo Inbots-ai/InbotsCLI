@@ -37,6 +37,23 @@ export function writeCommandFailure(io: Io, json: boolean, { reason, headline, r
   return 1;
 }
 
+/**
+ * A use case's sign-in or server failure as a SharedFailure. outcome_unknown becomes unavailable: only agent
+ * create and a new key can lose an answer that changed something, and both say so themselves.
+ */
+export function toSharedFailure(
+  outcome: { status: "not_signed_in" } | { status: "sign_in_unreadable"; reason: string } | { status: "failed"; failure: ApiFailure },
+): SharedFailure {
+  if (outcome.status !== "failed") return outcome;
+  const { type, reason } = outcome.failure;
+  return { status: "failed", failure: { type: type === "outcome_unknown" ? "unavailable" : type, reason } };
+}
+
+/** The command as typed, for a retry line. Single quotes, so a copied `$` or backtick stays literal. */
+export function typedCommand(command: string, args: string[]): string {
+  return [command, ...args.map((arg) => (/^[\w.:/@=-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`))].join(" ");
+}
+
 /** The command that sets an agent up on this machine; the only place the CLI spells it. */
 export function setUpCommand(agentId: string, newKey = false): string {
   return `inbots agent setup --agent ${agentId}${newKey ? " --new-key" : ""}`;

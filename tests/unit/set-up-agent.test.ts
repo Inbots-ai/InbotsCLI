@@ -53,16 +53,16 @@ test("with no listener running: saves the agent only; no webhook, no secret, no 
   assert.deepEqual(api.calls.map((call) => call.method), ["listWorkspaces", "listAgents"]);
 });
 
-test("with a listener running: points the webhook at <listener url>/hooks/<id> and saves the secret it returns", async () => {
+test("with a listener running: points the webhook at <listener url>/hooks/<id>, saves the secret it returns, and names the listener URL", async () => {
   const { api, signingSecrets, run } = setUp(SET, { listener: LISTENER });
-  assert.deepEqual(await run(), { status: "set_up", agent: BOT, webhook: "on" });
+  assert.deepEqual(await run(), { status: "set_up", agent: BOT, webhook: "on", listenerUrl: "https://abc.ngrok.app" });
   assert.deepEqual(api.calls.at(-1), { method: "setWebhook", argument: "a1 https://abc.ngrok.app/hooks/a1" });
   assert.equal(signingSecrets.secrets.get("agent:a1:webhook"), SIGNING_SECRET);
 });
 
 test("--new-key rotates the key last, after the inbox, the webhook and the secret", async () => {
   const { api, inbox, signingSecrets, run } = setUp({ ...SET, rotateAgentKey: [{ ok: true, data: { status: "issued", apiKey: NEW_KEY } }] }, { listener: LISTENER });
-  assert.deepEqual(await run({ newKey: true }), { status: "set_up", agent: BOT, webhook: "on", apiKey: NEW_KEY });
+  assert.deepEqual(await run({ newKey: true }), { status: "set_up", agent: BOT, webhook: "on", listenerUrl: "https://abc.ngrok.app", apiKey: NEW_KEY });
   assert.deepEqual(api.calls.map((call) => call.method), ["listWorkspaces", "listAgents", "setWebhook", "rotateAgentKey"]);
   assert.deepEqual(inbox.calls.map((call) => call.method), ["saveAgent"]);
   assert.deepEqual(signingSecrets.calls.map((call) => call.method), ["write"]);

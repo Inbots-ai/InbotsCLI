@@ -2,10 +2,10 @@
 // bare array.
 import { parseArgs } from "node:util";
 import type { ReadOnlyCorePorts } from "../../../../../core/core-ports.ts";
-import { listWorkspaces, type ListWorkspacesOutcome } from "../../../../../core/workspace/list-workspaces.ts";
+import { listWorkspaces } from "../../../../../core/workspace/list-workspaces.ts";
 import type { Workspace } from "../../../../../ports/inbots-api.ts";
 import type { Command } from "../../command-dispatch.ts";
-import { writeFailure, type SharedFailure } from "../../failure-output.ts";
+import { toSharedFailure, writeFailure } from "../../failure-output.ts";
 import { formatTable } from "../../table-output.ts";
 
 const COMMAND = "inbots workspace list";
@@ -21,7 +21,7 @@ export function createWorkspaceListCommand(deps: { ports: () => ReadOnlyCorePort
       const { values } = parseArgs({ args, options: { json: { type: "boolean", default: false } }, allowPositionals: false, strict: true });
       const json = values.json;
       const outcome = await listWorkspaces(deps.ports(), signal);
-      if (outcome.status !== "listed") return writeFailure(io, sharedFailure(outcome), { json, retryCommand: COMMAND });
+      if (outcome.status !== "listed") return writeFailure(io, toSharedFailure(outcome), { json, retryCommand: COMMAND });
       if (json) {
         // A fixed shape the CLI owns, whatever else the server adds later.
         io.writeOut(`${JSON.stringify(outcome.workspaces.map(({ id, name, role }) => ({ id, name, role })), null, 2)}\n`);
@@ -33,13 +33,6 @@ export function createWorkspaceListCommand(deps: { ports: () => ReadOnlyCorePort
       return 0;
     },
   };
-}
-
-function sharedFailure(outcome: Exclude<ListWorkspacesOutcome, { status: "listed" }>): SharedFailure {
-  if (outcome.status !== "failed") return outcome;
-  const { type, reason } = outcome.failure;
-  // Only createAgent returns outcome_unknown; listing changes nothing, so a lost answer is just unavailable.
-  return { status: "failed", failure: { type: type === "outcome_unknown" ? "unavailable" : type, reason } };
 }
 
 function workspaceTable(workspaces: Workspace[]): string {
