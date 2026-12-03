@@ -129,15 +129,15 @@ test("a secret that can't be written after the webhook is set is not_saved, and 
     status: "not_saved",
     step: "secret",
     agent: BOT,
-    reason: "credentials.json is being changed by another inbots command",
+    reason: "an unexpected error (INBOTS_DEBUG=1 shows it)",
   });
   assert.ok(!api.calls.some((call) => call.method === "rotateAgentKey"));
 });
 
 test("an inbox that can't be written is not_saved, and the server is left alone", async () => {
   const { api, inbox, run } = setUp(FOUND, { listener: LISTENER });
-  inbox.fail.saveAgent = new Error("couldn't write the agent (busy)");
-  assert.deepEqual(await run({ newKey: true }), { status: "not_saved", step: "inbox", agent: BOT, reason: "couldn't write the agent (busy)" });
+  inbox.fail.saveAgent = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+  assert.deepEqual(await run({ newKey: true }), { status: "not_saved", step: "inbox", agent: BOT, reason: "the disk is full" });
   assert.deepEqual(api.calls.map((call) => call.method), ["listWorkspaces", "listAgents"]);
 });
 
@@ -220,4 +220,22 @@ test("a disk error with a path becomes plain words from its code; the path goes 
     const line = debug.events.find(({ event }) => event === "agent.not_saved");
     assert.deepEqual(line?.fields, { agent_id: "a1", step: "inbox", code, message: `${code}: oops, open '/Users/ada/.inbots/agents/a1/agent.json'` });
   }
+});
+
+test("a wrapped write error (credentials.json ENOSPC) uses its cause's code, and its path never reaches the reason", async () => {
+  const { signingSecrets, debug, run } = setUp(SET, { listener: LISTENER });
+  const cause = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  signingSecrets.fail.write = new Error("couldn't write /x/.inbots/credentials.json (ENOSPC: no space left on device, write)", { cause });
+  const outcome = await run();
+  assert.deepEqual(outcome, { status: "not_saved", step: "secret", agent: BOT, reason: "the disk is full" });
+  assert.equal(debug.events.find(({ event }) => event === "agent.not_saved")?.fields.code, "ENOSPC");
+});
+
+test("a write error with no code anywhere gives fixed plain words, never its message, which may hold a path", async () => {
+  const { inbox, run } = setUp(FOUND);
+  inbox.fail.saveAgent = new Error("couldn't write /Users/ada/.inbots/agents/a1/agent.json (busy)");
+  const outcome = await run();
+  assert.ok(outcome.status === "not_saved");
+  assert.equal(outcome.reason, "an unexpected error (INBOTS_DEBUG=1 shows it)");
+  assert.ok(!outcome.reason.includes("/"));
 });

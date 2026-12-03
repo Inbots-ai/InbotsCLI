@@ -74,7 +74,7 @@ export function createFileSecretStore(options: {
         await (await open(lockPath, "wx", FILE_MODE)).close();
         break;
       } catch (error) {
-        if (!isAlreadyExists(error)) throw new Error(`couldn't lock ${path} (${messageOf(error)})`);
+        if (!isAlreadyExists(error)) throw new Error(`couldn't lock ${path} (${messageOf(error)})`, { cause: error });
       }
       if (await removedStaleLock()) continue;
       if (Date.now() >= giveUpAt) {
@@ -109,7 +109,7 @@ export function createFileSecretStore(options: {
       text = await readFile(path, "utf8");
     } catch (error) {
       if (isMissingFile(error)) return {};
-      throw new Error(`couldn't read ${path} (${messageOf(error)})`);
+      throw new Error(`couldn't read ${path} (${messageOf(error)})`, { cause: error });
     }
     if (checksMode && !warnedAboutMode) {
       const mode = (await stat(path)).mode & 0o777;
@@ -135,7 +135,7 @@ export function createFileSecretStore(options: {
       await rename(tempPath, path);
     } catch (error) {
       await rm(tempPath, { force: true });
-      throw new Error(`couldn't write ${path} (${messageOf(error)})`);
+      throw new Error(`couldn't write ${path} (${messageOf(error)})`, { cause: error });
     }
     if (checksMode) await chmod(path, FILE_MODE);
   }

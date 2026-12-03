@@ -135,3 +135,13 @@ test("remove of a name that isn't stored creates no folder and takes no lock", a
   await store.remove("cli-sign-in", signal);
   await assert.rejects(stat(folder), { code: "ENOENT" });
 });
+
+test("a disk error is wrapped with the path for people, and keeps the fs error as its cause for its code", async (t) => {
+  const { store, path } = await fileStore(t);
+  await mkdir(path, { recursive: true }); // credentials.json is a folder, so reading it fails with EISDIR
+  await assert.rejects(store.read("cli-sign-in", signal), (error: Error) => {
+    assert.ok(error.message.startsWith(`couldn't read ${path} (`), error.message);
+    assert.equal((error.cause as { code?: string } | undefined)?.code, "EISDIR");
+    return true;
+  });
+});

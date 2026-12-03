@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { damagedAgentsText, setUpAgainCommand, writeCommandFailure, writeFailure, type SharedFailure } from "../../../src/adapters/driving/cli/failure-output.ts";
+import { damagedAgentsText, setUpCommand, writeCommandFailure, writeFailure, type SharedFailure } from "../../../src/adapters/driving/cli/failure-output.ts";
 
-function write(failure: SharedFailure, options: { json?: boolean; note?: string } = {}) {
+function write(failure: SharedFailure, options: { json?: boolean; changeNote?: string } = {}) {
   const err: string[] = [];
   const out: string[] = [];
   const code = writeFailure({ writeOut: (text) => void out.push(text), writeErr: (text) => void err.push(text) }, failure, {
     json: options.json ?? false,
     retryCommand: "inbots agent create bot --workspace w1",
-    ...(options.note === undefined ? {} : { note: options.note }),
+    ...(options.changeNote === undefined ? {} : { changeNote: options.changeNote }),
   });
   return { code, out: out.join(""), err: err.join("") };
 }
 
 test("unavailable names the caller's retry command, and adds the caller's note after the headline", () => {
   const unavailable: SharedFailure = { status: "failed", failure: { type: "unavailable", reason: "connection refused" } };
-  assert.deepEqual(write(unavailable, { note: "No agent was created." }), {
+  assert.deepEqual(write(unavailable, { changeNote: "No agent was created." }), {
     code: 1,
     out: "",
     err: "Can't reach Inbots (connection refused). No agent was created.\n\nTo try again, run:\n  inbots agent create bot --workspace w1\n",
@@ -33,7 +33,7 @@ test("--json writes exactly one line of {ok:false, reason, message} on stderr an
 
 test("rejected gets the caller's note too, since what it says about the failed call holds after a 4xx as well", () => {
   const rejected: SharedFailure = { status: "failed", failure: { type: "rejected", reason: "HTTP 403: Forbidden" } };
-  assert.equal(write(rejected, { note: "No agent was created." }).err.split("\n")[0], "Inbots turned down the request (HTTP 403: Forbidden). No agent was created.");
+  assert.equal(write(rejected, { changeNote: "No agent was created." }).err.split("\n")[0], "Inbots turned down the request (HTTP 403: Forbidden). No agent was created.");
 });
 
 test("writeCommandFailure: headline, blank line, label and command; or the headline alone; exit 1", () => {
@@ -54,9 +54,9 @@ test("writeCommandFailure with --json: one {ok:false, reason, message} line, wit
   assert.deepEqual(err.map((line) => JSON.parse(line)), [{ ok: false, reason: "refused:new_key", message: "Inbots refused a new key." }]);
 });
 
-test("setUpAgainCommand spells the setup command, with --new-key only when asked", () => {
-  assert.equal(setUpAgainCommand("a1"), "inbots agent setup --agent a1");
-  assert.equal(setUpAgainCommand("a1", true), "inbots agent setup --agent a1 --new-key");
+test("setUpCommand spells the setup command, with --new-key only when asked", () => {
+  assert.equal(setUpCommand("a1"), "inbots agent setup --agent a1");
+  assert.equal(setUpCommand("a1", true), "inbots agent setup --agent a1 --new-key");
 });
 
 test("damagedAgentsText: nothing for none, singular for one, plural with one command each for two", () => {

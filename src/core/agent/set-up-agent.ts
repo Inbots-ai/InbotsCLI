@@ -54,6 +54,8 @@ const WRITE_ERROR_WORDS: Record<string, string> = {
   ENOSPC: "the disk is full",
   EROFS: "the disk is read-only",
 };
+// The same words listen uses for an error it can't name.
+const UNEXPECTED_ERROR = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequest, signal: AbortSignal): Promise<SetUpAgentOutcome> {
   const stored = await readCliSignIn(ports.secrets, signal);
@@ -116,8 +118,14 @@ async function saved(
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
     const message = error instanceof Error ? error.message : String(error);
-    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
+    // An adapter that wraps the fs error keeps it as the cause, so a full disk still says so.
+    const code = codeOf(error) ?? (error instanceof Error ? codeOf(error.cause) : undefined);
     ports.debug("agent.not_saved", { agent_id: agent.id, step, code: code ?? "none", message });
-    return { status: "not_saved", step, agent, reason: code === undefined ? message : (WRITE_ERROR_WORDS[code] ?? code) };
+    // Never the message: an adapter's own messages name the file too.
+    return { status: "not_saved", step, agent, reason: code === undefined ? UNEXPECTED_ERROR : (WRITE_ERROR_WORDS[code] ?? code) };
   }
+}
+
+function codeOf(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
 }

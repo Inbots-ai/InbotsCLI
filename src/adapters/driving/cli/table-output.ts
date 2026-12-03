@@ -9,12 +9,11 @@ const CONTROL_CHARACTER = /\p{C}/gu;
 // width if users hit it.
 /** Every column but the last is padded to its widest cell; control characters are escaped as \uXXXX. */
 export function formatTable(header: string[], rows: string[][]): string {
-  const lines = [header, ...rows].map((row) => row.map(escapeControlCharacters));
-  const widths = header.map((_, column) => Math.max(...lines.map((row) => row[column]?.length ?? 0)));
-  return lines
-    .map((row) => header.map((_, column) => (column === header.length - 1 ? (row[column] ?? "") : (row[column] ?? "").padEnd(widths[column] ?? 0))).join(COLUMN_GAP))
-    .map((line) => `${line}\n`)
-    .join("");
+  // Every row gets exactly header.length cells, so the lookups below never miss.
+  const lines = [header, ...rows].map((row) => header.map((_, column) => escapeControlCharacters(row[column] ?? "")));
+  const widths = header.map((_, column) => Math.max(...lines.map((row) => row[column]!.length)));
+  const last = header.length - 1;
+  return lines.map((row) => `${row.map((cell, column) => (column === last ? cell : cell.padEnd(widths[column]!))).join(COLUMN_GAP)}\n`).join("");
 }
 
 function escapeControlCharacters(text: string): string {

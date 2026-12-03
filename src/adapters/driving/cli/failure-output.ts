@@ -14,7 +14,7 @@ export type SharedFailure =
 export type FailureOutputOptions = {
   json: boolean;
   retryCommand: string; // e.g. "inbots workspace list"
-  note?: string; // added after the unavailable or rejected headline, e.g. "No agent was created."
+  changeNote?: string; // what did or didn't change, added after the unavailable or rejected headline, e.g. "No agent was created."
 };
 
 // A command's own failure, in the same layout as the shared ones. reason is the --json reason.
@@ -37,8 +37,8 @@ export function writeCommandFailure(io: Io, json: boolean, { reason, headline, r
   return 1;
 }
 
-/** The command that sets an agent up again; the only place the CLI spells it. */
-export function setUpAgainCommand(agentId: string, newKey = false): string {
+/** The command that sets an agent up on this machine; the only place the CLI spells it. */
+export function setUpCommand(agentId: string, newKey = false): string {
   return `inbots agent setup --agent ${agentId}${newKey ? " --new-key" : ""}`;
 }
 
@@ -49,7 +49,7 @@ export function damagedAgentsText(agentIds: string[]): string {
     agentIds.length === 1
       ? "1 agent can't receive messages: its settings on this machine are damaged.\n\nTo fix it, set it up again:\n"
       : `${agentIds.length} agents can't receive messages: their settings on this machine are damaged.\n\nTo fix them, set each up again:\n`;
-  return headline + agentIds.map((agentId) => `  ${setUpAgainCommand(agentId)}\n`).join("");
+  return headline + agentIds.map((agentId) => `  ${setUpCommand(agentId)}\n`).join("");
 }
 
 // No install command until the package is published: `inbots` is unclaimed on npm (Plan v26).
@@ -77,14 +77,14 @@ function describe(
     case "sign_in_invalid":
       return { reason: type, headline: "Your Inbots sign-in has expired or was revoked.", recovery: { label: "To sign in again, run:", command: LOGIN } };
     case "unavailable":
-      return { reason: type, headline: withNote(`Can't reach Inbots (${reason}).`, options.note), recovery: retry };
+      return { reason: type, headline: withChangeNote(`Can't reach Inbots (${reason}).`, options.changeNote), recovery: retry };
     case "rejected":
-      return { reason: type, headline: withNote(`Inbots turned down the request (${reason}).`, options.note), recovery: retry };
+      return { reason: type, headline: withChangeNote(`Inbots turned down the request (${reason}).`, options.changeNote), recovery: retry };
     case "malformed":
       return { reason: type, headline: malformedHeadline(reason) };
   }
 }
 
-function withNote(headline: string, note: string | undefined): string {
-  return note ? `${headline} ${note}` : headline;
+function withChangeNote(headline: string, changeNote: string | undefined): string {
+  return changeNote ? `${headline} ${changeNote}` : headline;
 }

@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { createAgent, type CreateAgentOutcome } from "../../../../../core/agent/create-agent.ts";
 import type { ReadOnlyCorePorts } from "../../../../../core/core-ports.ts";
 import type { Command, Io } from "../../command-dispatch.ts";
-import { setUpAgainCommand, writeCommandFailure, writeFailure } from "../../failure-output.ts";
+import { setUpCommand, writeCommandFailure, writeFailure } from "../../failure-output.ts";
 
 const USAGE = "Usage: inbots agent create <name> --workspace <id> [options]";
 
@@ -56,14 +56,14 @@ function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): nu
       } else {
         io.writeErr(
           `Created ${username} in ${outcome.workspace.name}.\nCopy this key now. Inbots shows it only once.\n\n` +
-            `To receive its messages on this machine, run:\n  ${setUpAgainCommand(id)}\n`,
+            `To receive its messages on this machine, run:\n  ${setUpCommand(id)}\n`,
         );
         io.writeOut(`${apiKey}\n`);
       }
       return 0;
     }
     case "invalid":
-      return fail(io, json, "invalid", outcome.message, `${outcome.message}\n`);
+      return writeCommandFailure(io, json, { reason: "invalid", headline: outcome.message });
     case "workspace_not_found":
       return writeCommandFailure(io, json, {
         reason: "workspace_not_found",
@@ -71,12 +71,12 @@ function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): nu
         recovery: { label: "To see your workspaces, run:", command: "inbots workspace list" },
       });
     case "name_taken":
-      return fail(io, json, "name_taken", outcome.message, `An agent named ${name} already exists there. Pick another name.\n`);
+      return writeCommandFailure(io, json, { reason: "name_taken", headline: `An agent named ${name} already exists there. Pick another name.` });
     case "failed": {
       const { failure } = outcome;
       if (failure.type !== "outcome_unknown") return writeFailure(io, { status: "failed", failure: { ...failure, type: failure.type } }, sharedOptions(context));
-      const text = `Inbots may have created ${name}, but its key didn't arrive. Check the dashboard: if it's there, archive it and use another name.`;
-      fail(io, json, "outcome_unknown", text, `${text}\n`);
+      const headline = `Inbots may have created ${name}, but its key didn't arrive. Check the dashboard: if it's there, archive it and use another name.`;
+      writeCommandFailure(io, json, { reason: "outcome_unknown", headline });
       return failure.reason === "cancelled" ? 130 : 1;
     }
     case "not_signed_in":
@@ -86,13 +86,7 @@ function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): nu
 }
 
 function sharedOptions({ json, retry }: ReportContext) {
-  return { json, retryCommand: retry, note: "No agent was created." };
-}
-
-/** One failure: its text, or with --json one `{ok:false, reason, message}` line, on stderr. Exit 1. */
-function fail(io: Io, json: boolean, reason: string, message: string, text: string): number {
-  io.writeErr(json ? `${JSON.stringify({ ok: false, reason, message })}\n` : text);
-  return 1;
+  return { json, retryCommand: retry, changeNote: "No agent was created." };
 }
 
 // Single quotes so a copied retry line can't expand `$` or backticks in a description.

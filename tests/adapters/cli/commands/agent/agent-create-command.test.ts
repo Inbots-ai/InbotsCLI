@@ -186,9 +186,11 @@ for (const { row, setUp, text, reason, exitCode } of FAILURES) {
   });
 }
 
-test("a server message passes into --json as is", async () => {
+test("--json's message is the headline the text shows: our words for name_taken, the server's for invalid", async () => {
   const { stderr } = await run([...ARGS, "--json"], { answers: [domain("name_taken", "Username already taken")] });
-  assert.deepEqual(JSON.parse(stderr), { ok: false, reason: "name_taken", message: "Username already taken" });
+  assert.deepEqual(JSON.parse(stderr), { ok: false, reason: "name_taken", message: "An agent named research-bot already exists there. Pick another name." });
+  const invalid = await run([...ARGS, "--json"], { answers: [domain("invalid", "Name too long")] });
+  assert.deepEqual(JSON.parse(invalid.stderr), { ok: false, reason: "invalid", message: "Name too long" });
 });
 
 test("the retry line single-quotes odd arguments, so a copied $ or backtick stays literal", async () => {
