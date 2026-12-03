@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { request as httpRequest } from "node:http";
+import { readFileSync } from "node:fs";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { test } from "node:test";
-import { MAX_EVENT_BYTES, startHookServer } from "../../../src/adapters/driving/http/hook-server.ts";
+import { MAX_EVENT_BYTES, SAFE_AGENT_ID, startHookServer } from "../../../src/adapters/driving/http/hook-server.ts";
 import type { ReceivedEvent, ReceiveResult } from "../../../src/core/networking/receive-event.ts";
 import type { Agent } from "../../../src/ports/agent.ts";
 import { fakeDebugLog } from "../../support/fake-debug-log.ts";
@@ -72,7 +73,7 @@ test("a declared body over 64 KiB is refused with 413 and core isn't called; exa
   const { server, url } = await started(async () => (calls++, { status: "accepted", agent: AGENT }));
   const over = await fetch(url("/hooks/a1"), { method: "POST", body: "x".repeat(MAX_EVENT_BYTES + 1) });
   assert.equal(over.status, 413);
-  assert.deepEqual(await over.json(), { status: "too_large" });
+  assert.deepEqual(await over.json(), {});
   assert.equal(calls, 0);
   const exact = await fetch(url("/hooks/a1"), { method: "POST", body: "x".repeat(MAX_EVENT_BYTES) });
   assert.equal(exact.status, 200);
@@ -100,6 +101,24 @@ test("a wrong method gives 405 with Allow: POST, and any other path gives 404", 
     await response.body?.cancel();
   }
   await server.close();
+});
+
+test("an agent id that isn't a safe folder name gives 404, and core is never called", async () => {
+  let calls = 0;
+  const { server, url } = await started(async () => (calls++, { status: "accepted", agent: AGENT }));
+  for (const path of ["/hooks/..%2Fetc", "/hooks/a.b", "/hooks/%ZZ", "/hooks/..", `/hooks/${"a".repeat(129)}`]) {
+    const response = await fetch(url(path), { method: "POST", body: "{}" });
+    assert.equal(response.status, 404, path);
+    await response.body?.cancel();
+  }
+  assert.equal(calls, 0);
+  assert.equal((await fetch(url(`/hooks/${"a".repeat(128)}`), { method: "POST", body: "{}" })).status, 200);
+  await server.close();
+});
+
+test("the hook server's agent id rule is the inbox's folder-name rule", () => {
+  const inbox = readFileSync(new URL("../../../src/adapters/driven/folder-agent-inbox.ts", import.meta.url), "utf8");
+  assert.ok(inbox.includes(`const SAFE_NAME = ${SAFE_AGENT_ID.source.replace(/^/, "/")}/;`), "folder-agent-inbox.ts SAFE_NAME changed");
 });
 
 test("a second server on the same port reports port_in_use", async () => {
@@ -137,6 +156,36 @@ test("close waits for an event in flight, and its client still gets the answer",
   finish();
   assert.equal((await response).status, 200);
   await closing;
+});
+
+test("close doesn't wait out keep-alive: a client that kept its socket open after its answer", async () => {
+  let finish!: () => void;
+  let arrived!: () => void;
+  const reached = new Promise<void>((resolve) => (arrived = resolve));
+  const { server } = await started(
+    () =>
+      new Promise((resolve) => {
+        arrived();
+        finish = () => resolve({ status: "accepted", agent: AGENT });
+      }),
+  );
+  const agent = new HttpAgent({ keepAlive: true });
+  const answered = new Promise<number>((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port: server.port, path: "/hooks/a1", method: "POST", agent }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    req.end("{}");
+  });
+  await reached;
+  const started_ = Date.now();
+  const closing = server.close();
+  finish();
+  assert.equal(await answered, 200);
+  await closing;
+  assert.ok(Date.now() - started_ < 1000, "close waited for the keep-alive timeout");
+  agent.destroy();
 });
 
 test("the debug lines carry no body and no signature", async () => {

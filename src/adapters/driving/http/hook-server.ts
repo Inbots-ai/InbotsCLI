@@ -11,7 +11,9 @@ export const MAX_EVENT_BYTES = 64 * 1024;
 // Loopback only: the tunnel is the one way in from outside.
 export const HOOK_HOST = "127.0.0.1";
 const TIMEOUT_MS = 30_000;
-const SAFE_NAME = /^[A-Za-z0-9_-]+$/; // the inbox's folder-name rule; anything else can't be one of our agents
+// The inbox's folder-name rule (folder-agent-inbox.ts), copied because driving can't import driven; a test
+// keeps the two equal. An id outside it can't be one of our agents, and it never reaches the inbox as a path.
+export const SAFE_AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const HTTP_STATUS: Record<ReceiveResult["status"], number> = {
   accepted: 200,
@@ -42,7 +44,7 @@ export async function startHookServer(
     if (agentId === undefined) return refuse(response, "path", 404);
     if (request.method !== "POST") return refuse(response, "method", 405, { Allow: "POST" });
     const body = await readBody(request);
-    if (body === "too_large") return refuse(response, "too_large", 413, {}, "too_large");
+    if (body === "too_large") return refuse(response, "too_large", 413);
     if (body === "aborted") return; // the client left; nothing was queued
     const signature = request.headers["x-signature-256"];
     let status: string;
@@ -60,9 +62,9 @@ export async function startHookServer(
     send(response, code, { status });
   }
 
-  function refuse(response: ServerResponse, why: string, code: number, headers: Record<string, string> = {}, status?: string): void {
+  function refuse(response: ServerResponse, why: string, code: number, headers: Record<string, string> = {}): void {
     debug("http.hook_refused", { why, http: code });
-    send(response, code, status === undefined ? {} : { status }, headers);
+    send(response, code, {}, headers);
   }
 
   const bound = await new Promise<"ok" | "port_in_use">((resolve, reject) => {
@@ -79,6 +81,8 @@ export async function startHookServer(
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
       await Promise.all(inFlight);
+      // Again: a keep-alive socket that answered meanwhile is idle now, and would hold close() for 5 s.
+      server.closeIdleConnections();
       await closed;
     },
   };
@@ -93,7 +97,7 @@ function agentIdOf(url: string): string | undefined {
   } catch {
     return undefined;
   }
-  return SAFE_NAME.test(id) ? id : undefined;
+  return SAFE_AGENT_ID.test(id) ? id : undefined;
 }
 
 async function readBody(request: IncomingMessage): Promise<string | "too_large" | "aborted"> {
@@ -110,6 +114,8 @@ async function readBody(request: IncomingMessage): Promise<string | "too_large" 
       request.pause();
       resolve("too_large");
     });
+    // ponytail: decoded here, though the signature covers the bytes. A body that isn't UTF-8 reads as
+    // bad_signature (401), not as broken; Inbots sends JSON, so pass bytes to core only if that changes.
     request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     request.on("close", () => resolve(request.complete ? Buffer.concat(chunks).toString("utf8") : "aborted"));
     request.on("error", () => resolve("aborted"));

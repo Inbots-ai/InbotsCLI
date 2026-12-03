@@ -28,8 +28,10 @@ src/
                              agent.ts (the Agent type), agent-inbox.ts, listener-lock.ts
   adapters/
     driving/                 code that calls the core
-      cli/                   command-dispatch.ts, failure-output.ts, table-output.ts, open-in-browser.ts
+      cli/                   command-dispatch.ts, failure-output.ts, table-output.ts, open-in-browser.ts,
+                             stop-signals.ts
         commands/<group>/    one file per command, prefixed with its group, e.g. commands/auth/auth-login-command.ts
+      http/                  hook-server.ts (webhook events in), control-server.ts (the lock's probe and stop)
     driven/                  code that fills a port: http-inbots-api.ts, stderr-debug-log.ts,
                              folder-agent-inbox.ts, file-listener-lock.ts
       secret-store/          a port with several implementations gets a folder

@@ -1,6 +1,8 @@
 // How a run is stopped from outside. The first SIGINT, SIGTERM or SIGHUP aborts the run, so a listener turns
 // its webhooks off before exiting. A second Ctrl-C quits at once (exit 130), after the warning the command
 // set; a second SIGTERM or SIGHUP is ignored, so a supervisor's retry doesn't cut that clean-up short.
+// "Second" counts every signal: a Ctrl-C after a supervisor's SIGTERM quits at once, because a person at the
+// keyboard who presses it during the clean-up wants out.
 import type { DebugLog } from "../../../ports/debug-log.ts";
 
 type StreamWithErrors = { on(event: "error", listener: (error: NodeJS.ErrnoException) => void): unknown };
@@ -25,15 +27,15 @@ export function stopOnSignals(
   writeErr: (text: string) => void,
   debug: DebugLog,
 ): StopSignals {
-  let count = 0;
+  let received = 0;
   let hungUp = false;
   let quitWarning: string | undefined;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     proc.on(signal, () => {
-      count++;
-      debug("signals.received", { signal, count });
+      received++;
+      debug("signals.received", { signal, count: received });
       if (signal === "SIGHUP") hungUp = true;
-      if (count === 1) return controller.abort();
+      if (received === 1) return controller.abort();
       if (signal !== "SIGINT") return;
       if (quitWarning !== undefined) writeErr(quitWarning);
       proc.exit(130);
