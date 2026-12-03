@@ -34,7 +34,7 @@ function setUp(script: InbotsApiScript, options: { listener?: ListenerInfo } = {
     try {
       return await setUpAgent(
         { api, secrets, signingSecrets, inbox, lock, debug: debug.log },
-        { workspaceId: "w1", agentId: "a1", newKey: false, ...request },
+        { agentId: "a1", newKey: false, ...request },
         new AbortController().signal,
       );
     } finally {
@@ -42,7 +42,7 @@ function setUp(script: InbotsApiScript, options: { listener?: ListenerInfo } = {
       assert.ok(secrets.calls.every((call) => call.method === "read"), "the CLI sign-in is only ever read");
     }
   };
-  return { api, signingSecrets, inbox, lock, run };
+  return { api, signingSecrets, inbox, lock, debug, run };
 }
 
 test("with no listener running: saves the agent only; no webhook, no secret, no key", async () => {
@@ -77,7 +77,7 @@ test("--new-key with no listener running still rotates the key", async () => {
 test("a failure before the key never asks for one, so the old key keeps working", async () => {
   const failure = { type: "unavailable" as const, reason: "down" };
   const { api, signingSecrets, run } = setUp({ ...FOUND, setWebhook: [{ ok: false, failure }] }, { listener: LISTENER });
-  assert.deepEqual(await run({ newKey: true }), { status: "failed", step: "webhook", failure });
+  assert.deepEqual(await run({ newKey: true }), { status: "failed", step: "webhook", agent: BOT, failure });
   assert.ok(!api.calls.some((call) => call.method === "rotateAgentKey"));
   assert.equal(signingSecrets.calls.length, 0);
 });
@@ -88,18 +88,30 @@ test("a lost answer to the new-key request is key_outcome_unknown, never retried
   assert.equal(api.calls.filter((call) => call.method === "rotateAgentKey").length, 1);
 });
 
-test("an unknown workspace or agent stops before anything is saved", async () => {
+test("an agent in none of your workspaces is not_found at find, before anything is saved", async () => {
   const noWorkspace = setUp({ listWorkspaces: [{ ok: true, data: [] }] });
-  assert.deepEqual(await noWorkspace.run(), { status: "workspace_not_found" });
+  assert.deepEqual(await noWorkspace.run(), { status: "not_found", step: "find" });
   const noAgent = setUp({ listWorkspaces: FOUND.listWorkspaces, listAgents: [{ ok: true, data: [] }] });
-  assert.deepEqual(await noAgent.run(), { status: "not_found" });
+  assert.deepEqual(await noAgent.run(), { status: "not_found", step: "find" });
   assert.equal(noAgent.signingSecrets.calls.length + noAgent.inbox.calls.length, 0);
+});
+
+test("setup needs only the agent id: it finds the agent in a later workspace and saves it with that workspace", async () => {
+  const ops = { id: "w2", name: "Ops" };
+  const opsBot: Agent = { ...BOT, id: "a9", username: "ops-bot", workspace: ops };
+  const { api, inbox, run } = setUp({
+    listWorkspaces: [{ ok: true, data: [{ id: "w1", name: "Research", role: "owner" }, { ...ops, role: "member" }] }],
+    listAgents: [{ ok: true, data: [BOT] }, { ok: true, data: [opsBot] }],
+  });
+  assert.deepEqual(await run({ agentId: "a9" }), { status: "set_up", agent: opsBot, webhook: "listener_not_running" });
+  assert.deepEqual(inbox.agents.get("a9"), opsBot);
+  assert.deepEqual(api.calls.map(({ method, argument }) => `${method} ${argument}`), ["listWorkspaces inb_cli_secret", "listAgents w1", "listAgents w2"]);
 });
 
 test("a webhook the server refuses (archived since the list) is refused with its message; no secret, no key", async () => {
   const message = "This agent is archived. Restore it first.";
   const { api, signingSecrets, run } = setUp({ ...FOUND, setWebhook: [{ ok: true, data: { status: "refused", message } }] }, { listener: LISTENER });
-  assert.deepEqual(await run({ newKey: true }), { status: "refused", message });
+  assert.deepEqual(await run({ newKey: true }), { status: "refused", step: "webhook", agent: BOT, message });
   assert.equal(signingSecrets.calls.length, 0);
   assert.ok(!api.calls.some((call) => call.method === "rotateAgentKey"));
 });
@@ -107,20 +119,25 @@ test("a webhook the server refuses (archived since the list) is refused with its
 test("a key rotation the server refuses is refused with its message", async () => {
   const message = "This agent is archived";
   const { run } = setUp({ ...FOUND, rotateAgentKey: [{ ok: true, data: { status: "refused", message } }] });
-  assert.deepEqual(await run({ newKey: true }), { status: "refused", message });
+  assert.deepEqual(await run({ newKey: true }), { status: "refused", step: "new_key", agent: BOT, message });
 });
 
 test("a secret that can't be written after the webhook is set is not_saved, and the key isn't rotated", async () => {
   const { api, signingSecrets, run } = setUp(SET, { listener: LISTENER });
   signingSecrets.fail.write = new Error("credentials.json is being changed by another inbots command");
-  assert.deepEqual(await run({ newKey: true }), { status: "not_saved", reason: "credentials.json is being changed by another inbots command" });
+  assert.deepEqual(await run({ newKey: true }), {
+    status: "not_saved",
+    step: "secret",
+    agent: BOT,
+    reason: "credentials.json is being changed by another inbots command",
+  });
   assert.ok(!api.calls.some((call) => call.method === "rotateAgentKey"));
 });
 
 test("an inbox that can't be written is not_saved, and the server is left alone", async () => {
   const { api, inbox, run } = setUp(FOUND, { listener: LISTENER });
-  inbox.fail.saveAgent = new Error("couldn't write ~/.inbots/agents/a1/agent.json (ENOSPC)");
-  assert.deepEqual(await run({ newKey: true }), { status: "not_saved", reason: "couldn't write ~/.inbots/agents/a1/agent.json (ENOSPC)" });
+  inbox.fail.saveAgent = new Error("couldn't write the agent (busy)");
+  assert.deepEqual(await run({ newKey: true }), { status: "not_saved", step: "inbox", agent: BOT, reason: "couldn't write the agent (busy)" });
   assert.deepEqual(api.calls.map((call) => call.method), ["listWorkspaces", "listAgents"]);
 });
 
@@ -129,17 +146,17 @@ test("each server failure names the step that broke", async () => {
   const find = setUp({ listWorkspaces: [{ ok: false, failure }] });
   assert.deepEqual(await find.run(), { status: "failed", step: "find", failure });
   const webhook = setUp({ ...FOUND, setWebhook: [{ ok: false, failure }] }, { listener: LISTENER });
-  assert.deepEqual(await webhook.run(), { status: "failed", step: "webhook", failure });
+  assert.deepEqual(await webhook.run(), { status: "failed", step: "webhook", agent: BOT, failure });
   const key = setUp({ ...FOUND, rotateAgentKey: [{ ok: false, failure }] });
-  assert.deepEqual(await key.run({ newKey: true }), { status: "failed", step: "new_key", failure });
+  assert.deepEqual(await key.run({ newKey: true }), { status: "failed", step: "new_key", agent: BOT, failure });
 });
 
 test("an agent deleted on the server mid-setup is not_found at the webhook or the new-key step", async () => {
   const atWebhook = setUp({ ...FOUND, setWebhook: [{ ok: true, data: { status: "not_found" } }] }, { listener: LISTENER });
-  assert.deepEqual(await atWebhook.run({ newKey: true }), { status: "not_found" });
+  assert.deepEqual(await atWebhook.run({ newKey: true }), { status: "not_found", step: "webhook", agent: BOT });
   assert.ok(!atWebhook.api.calls.some((call) => call.method === "rotateAgentKey"));
   const atKey = setUp({ ...FOUND, rotateAgentKey: [{ ok: true, data: { status: "not_found" } }] });
-  assert.deepEqual(await atKey.run({ newKey: true }), { status: "not_found" });
+  assert.deepEqual(await atKey.run({ newKey: true }), { status: "not_found", step: "new_key", agent: BOT });
 });
 
 test("an unreadable sign-in is sign_in_unreadable, and nothing is called", async () => {
@@ -147,7 +164,7 @@ test("an unreadable sign-in is sign_in_unreadable, and nothing is called", async
   const secrets = fakeSecretStore({ [CLI_SIGN_IN_SECRET_NAME]: "not a sign-in" });
   const outcome = await setUpAgent(
     { api, secrets, signingSecrets: fakeSecretStore(), inbox: fakeAgentInbox(), lock: fakeListenerLock(), debug: () => {} },
-    { workspaceId: "w1", agentId: "a1", newKey: true },
+    { agentId: "a1", newKey: true },
     new AbortController().signal,
   );
   assert.equal(outcome.status, "sign_in_unreadable");
@@ -185,4 +202,22 @@ test("the agent saved to agent.json never carries the server's archived flag", a
   const { inbox, run } = setUp({ listWorkspaces: FOUND.listWorkspaces, listAgents: [{ ok: true, data: [{ ...BOT, archived: false }] }] });
   await run();
   assert.deepEqual(inbox.agents.get("a1"), BOT);
+});
+
+test("a disk error with a path becomes plain words from its code; the path goes only to debug", async () => {
+  const fsError = (code: string) => Object.assign(new Error(`${code}: oops, open '/Users/ada/.inbots/agents/a1/agent.json'`), { code });
+  const cases: [string, string][] = [
+    ["EACCES", "permission denied"],
+    ["EPERM", "permission denied"],
+    ["ENOSPC", "the disk is full"],
+    ["EROFS", "the disk is read-only"],
+    ["EIO", "EIO"],
+  ];
+  for (const [code, words] of cases) {
+    const { inbox, debug, run } = setUp(FOUND);
+    inbox.fail.saveAgent = fsError(code);
+    assert.deepEqual(await run(), { status: "not_saved", step: "inbox", agent: BOT, reason: words });
+    const line = debug.events.find(({ event }) => event === "agent.not_saved");
+    assert.deepEqual(line?.fields, { agent_id: "a1", step: "inbox", code, message: `${code}: oops, open '/Users/ada/.inbots/agents/a1/agent.json'` });
+  }
 });

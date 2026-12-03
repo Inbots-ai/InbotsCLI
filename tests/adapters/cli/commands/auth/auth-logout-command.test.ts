@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
 import { logoutOutcomeText } from "../../../../../src/adapters/driving/cli/commands/auth/auth-command-messages.ts";
-import { createAuthLogoutCommand } from "../../../../../src/adapters/driving/cli/commands/auth/logout-command.ts";
+import { createAuthLogoutCommand } from "../../../../../src/adapters/driving/cli/commands/auth/auth-logout-command.ts";
 import type { LogoutOutcome } from "../../../../../src/core/auth/logout.ts";
 import type { SecretLocation } from "../../../../../src/ports/secret-store.ts";
 import { fakeDebugLog } from "../../../../support/fake-debug-log.ts";

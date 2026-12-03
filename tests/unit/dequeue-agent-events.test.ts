@@ -48,7 +48,7 @@ const marked: ScriptedAnswer<DeliveryMark> = { ok: true, data: { status: "marked
 
 test("each event is shown before it is marked delivered, oldest first, then deleted", async () => {
   const { inbox, order, run } = await setUp([message("d1"), message("d2")], [marked, marked]);
-  assert.deepEqual(await run(), { status: "done", shown: 2, notMarked: [] });
+  assert.deepEqual(await run(), { status: "done", agent: BOT, shown: 2, notMarked: [] });
   assert.deepEqual(order, [`show ${message("d1")}`, "mark d1", `show ${message("d2")}`, "mark d2"]);
   assert.equal(inbox.taken.size, 0, "nothing left in taken");
   assert.equal(inbox.queues.get("a1")?.length, 0);
@@ -56,13 +56,13 @@ test("each event is shown before it is marked delivered, oldest first, then dele
 
 test("an empty queue shows nothing and calls nothing", async () => {
   const { api, run } = await setUp([]);
-  assert.deepEqual(await run(), { status: "done", shown: 0, notMarked: [] });
+  assert.deepEqual(await run(), { status: "done", agent: BOT, shown: 0, notMarked: [] });
   assert.equal(api.calls.length, 0);
 });
 
 test("a task event is shown and deleted but never marked: it has no message delivery", async () => {
   const { api, shown, run } = await setUp([TASK_EVENT]);
-  assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
+  assert.deepEqual(await run(), { status: "done", agent: BOT, shown: 1, notMarked: [] });
   assert.deepEqual(shown, [TASK_EVENT]);
   assert.equal(api.calls.length, 0);
 });
@@ -71,6 +71,7 @@ test("a rejected agent key stops marking for the rest of the run, but every even
   const { api, shown, run } = await setUp([message("d1"), message("d2"), message("d3")], [{ ok: true, data: { status: "key_rejected" } }]);
   assert.deepEqual(await run(), {
     status: "done",
+    agent: BOT,
     shown: 3,
     notMarked: [
       { deliveryId: "d1", reason: "key_rejected" },
@@ -84,7 +85,7 @@ test("a rejected agent key stops marking for the rest of the run, but every even
 
 test("with no INBOTS_AGENT_KEY, events are shown and each message is reported not marked", async () => {
   const { api, run } = await setUp([message("d1")]);
-  assert.deepEqual(await run({ agentKey: undefined }), { status: "done", shown: 1, notMarked: [{ deliveryId: "d1", reason: "no_agent_key" }] });
+  assert.deepEqual(await run({ agentKey: undefined }), { status: "done", agent: BOT, shown: 1, notMarked: [{ deliveryId: "d1", reason: "no_agent_key" }] });
   assert.equal(api.calls.length, 0);
 });
 
@@ -95,6 +96,7 @@ test("a failed or unknown delivery is reported with its reason, and the event is
   );
   assert.deepEqual(await run(), {
     status: "done",
+    agent: BOT,
     shown: 2,
     notMarked: [
       { deliveryId: "d1", reason: "failed", detail: "couldn't reach inbots.co" },
@@ -110,10 +112,10 @@ test("an agent not set up on this machine is not_set_up, and its queue is never 
   assert.deepEqual(inbox.calls.map((call) => call.method), ["readAgent"]);
 });
 
-test("a body that isn't JSON is still shown, and never marked", async () => {
+test("a body that isn't JSON is shown wrapped as {\"raw\": body}, so every line parses, and never marked", async () => {
   const { api, shown, run } = await setUp(["not json"]);
-  assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
-  assert.deepEqual(shown, ["not json"]);
+  assert.deepEqual(await run(), { status: "done", agent: BOT, shown: 1, notMarked: [] });
+  assert.deepEqual(shown, ['{"raw":"not json"}']);
   assert.equal(api.calls.length, 0);
 });
 
@@ -162,16 +164,27 @@ test("marking waits for the write to finish: a slow show is still shown before i
   assert.deepEqual(order, ["flushed", "mark"]);
 });
 
-test("each event is shown as one line: pretty-printed JSON is compacted, and other line breaks are escaped", async () => {
+test("each event is shown as one line of JSON: pretty-printed JSON is compacted, and a raw body's line breaks are escaped", async () => {
   const pretty = JSON.stringify(JSON.parse(message("d1")), null, 2);
   const { shown, run } = await setUp([pretty, "line one\nline two"], [marked]);
   await run();
-  assert.deepEqual(shown, [message("d1"), "line one\\nline two"]);
+  assert.deepEqual(shown, [message("d1"), '{"raw":"line one\\nline two"}']);
   assert.ok(shown.every((line) => !line.includes("\n")));
+  assert.deepEqual(shown.map((line) => JSON.parse(line)).at(-1), { raw: "line one\nline two" });
 });
 
 test("another agent's unreadable agent.json doesn't stop this agent's events", async () => {
   const { inbox, run } = await setUp([message("d1")], [marked]);
   inbox.fail.readAgents = new Error("couldn't read ~/.inbots/agents/a2/agent.json (not an agent)");
-  assert.deepEqual(await run(), { status: "done", shown: 1, notMarked: [] });
+  assert.deepEqual(await run(), { status: "done", agent: BOT, shown: 1, notMarked: [] });
+});
+
+test("an agent.json that can't be read is damaged with the inbox's reason, and nothing is taken or marked", async () => {
+  const { inbox, api, run } = await setUp([message("d1")], [marked]);
+  inbox.breakAgent("a1", "not valid JSON");
+  const outcome = await run();
+  assert.equal(outcome.status, "damaged");
+  assert.ok(outcome.status === "damaged" && outcome.reason.length > 0);
+  assert.deepEqual(inbox.calls.map((call) => call.method), ["readAgent"]);
+  assert.equal(api.calls.length, 0);
 });

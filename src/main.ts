@@ -10,10 +10,10 @@ import { createKeychainSecretStore } from "./adapters/driven/secret-store/keycha
 import { createSecretStorePicker } from "./adapters/driven/secret-store/secret-store-picker.ts";
 import { createStderrDebugLog, NO_DEBUG } from "./adapters/driven/stderr-debug-log.ts";
 import { dispatch, type Command, type CommandGroup, type Io } from "./adapters/driving/cli/command-dispatch.ts";
-import { createAgentCreateCommand } from "./adapters/driving/cli/commands/agent/create-command.ts";
-import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/login-command.ts";
-import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/logout-command.ts";
-import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/list-command.ts";
+import { createAgentCreateCommand } from "./adapters/driving/cli/commands/agent/agent-create-command.ts";
+import { createAuthLoginCommand } from "./adapters/driving/cli/commands/auth/auth-login-command.ts";
+import { createAuthLogoutCommand } from "./adapters/driving/cli/commands/auth/auth-logout-command.ts";
+import { createWorkspaceListCommand } from "./adapters/driving/cli/commands/workspace/workspace-list-command.ts";
 import { canOpenBrowser, openInBrowser } from "./adapters/driving/cli/open-in-browser.ts";
 import type { CorePorts } from "./core/core-ports.ts";
 import type { DebugLog } from "./ports/debug-log.ts";

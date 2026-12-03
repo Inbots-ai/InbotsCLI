@@ -1,0 +1,22 @@
+// How the CLI lays out a table: padded columns under an upper-case header. Shared by workspace list, agent
+// list and the listen tables, so they all line up the same way.
+
+const COLUMN_GAP = "   ";
+// Cells are user input: a newline or a terminal escape would break the table or the terminal itself.
+const CONTROL_CHARACTER = /\p{C}/gu;
+
+// ponytail: pads by UTF-16 length, so wide characters (CJK, emoji) in a cell shift that row; measure display
+// width if users hit it.
+/** Every column but the last is padded to its widest cell; control characters are escaped as \uXXXX. */
+export function formatTable(header: string[], rows: string[][]): string {
+  const lines = [header, ...rows].map((row) => row.map(escapeControlCharacters));
+  const widths = header.map((_, column) => Math.max(...lines.map((row) => row[column]?.length ?? 0)));
+  return lines
+    .map((row) => header.map((_, column) => (column === header.length - 1 ? (row[column] ?? "") : (row[column] ?? "").padEnd(widths[column] ?? 0))).join(COLUMN_GAP))
+    .map((line) => `${line}\n`)
+    .join("");
+}
+
+function escapeControlCharacters(text: string): string {
+  return text.replace(CONTROL_CHARACTER, (character) => `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`);
+}

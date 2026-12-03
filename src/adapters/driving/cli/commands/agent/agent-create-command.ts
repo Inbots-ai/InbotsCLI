@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { createAgent, type CreateAgentOutcome } from "../../../../../core/agent/create-agent.ts";
 import type { ReadOnlyCorePorts } from "../../../../../core/core-ports.ts";
 import type { Command, Io } from "../../command-dispatch.ts";
-import { writeFailure } from "../../failure-output.ts";
+import { setUpAgainCommand, writeCommandFailure, writeFailure } from "../../failure-output.ts";
 
 const USAGE = "Usage: inbots agent create <name> --workspace <id> [options]";
 
@@ -38,22 +38,26 @@ export function createAgentCreateCommand(deps: { ports: () => ReadOnlyCorePorts 
 
       const request = { workspaceId: values.workspace, username: name, ...(values.description === undefined ? {} : { description: values.description }) };
       const outcome = await createAgent(deps.ports(), request, signal);
-      return report(outcome, { name, workspaceId: values.workspace, json: values.json === true, retry: commandLine(args) }, io);
+      return report(outcome, { name, json: values.json === true, retry: commandLine(args) }, io);
     },
   };
 }
 
-type ReportContext = { name: string; workspaceId: string; json: boolean; retry: string };
+type ReportContext = { name: string; json: boolean; retry: string };
 
 function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): number {
-  const { name, workspaceId, json } = context;
+  const { name, json } = context;
   switch (outcome.status) {
     case "created": {
       const { id, username, description, apiKey } = outcome.agent;
       if (json) {
-        io.writeOut(`${JSON.stringify({ id, username, description, workspaceId: outcome.workspaceId, apiKey })}\n`);
+        // The same agent shape as agent setup --json, so one parser reads both.
+        io.writeOut(`${JSON.stringify({ agent: { id, username, description, workspace: outcome.workspace }, apiKey })}\n`);
       } else {
-        io.writeErr(`Created ${username} in workspace ${outcome.workspaceId}.\nCopy this key now. Inbots shows it only once.\n`);
+        io.writeErr(
+          `Created ${username} in ${outcome.workspace.name}.\nCopy this key now. Inbots shows it only once.\n\n` +
+            `To receive its messages on this machine, run:\n  ${setUpAgainCommand(id)}\n`,
+        );
         io.writeOut(`${apiKey}\n`);
       }
       return 0;
@@ -61,8 +65,11 @@ function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): nu
     case "invalid":
       return fail(io, json, "invalid", outcome.message, `${outcome.message}\n`);
     case "workspace_not_found":
-      return fail(io, json, "workspace_not_found", outcome.message,
-        `${outcome.message} (${workspaceId}).\n\nTo see your workspaces, run:\n  inbots workspace list\n`);
+      return writeCommandFailure(io, json, {
+        reason: "workspace_not_found",
+        headline: "You're not in that workspace.",
+        recovery: { label: "To see your workspaces, run:", command: "inbots workspace list" },
+      });
     case "name_taken":
       return fail(io, json, "name_taken", outcome.message, `An agent named ${name} already exists there. Pick another name.\n`);
     case "failed": {
@@ -79,7 +86,7 @@ function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): nu
 }
 
 function sharedOptions({ json, retry }: ReportContext) {
-  return { json, retryCommand: retry, unavailableNote: "No agent was created." };
+  return { json, retryCommand: retry, note: "No agent was created." };
 }
 
 /** One failure: its text, or with --json one `{ok:false, reason, message}` line, on stderr. Exit 1. */
