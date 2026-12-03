@@ -29,7 +29,7 @@ function setUp(script: InbotsApiScript, setUpHere: Agent[] = [], signedIn = true
   return { api, inbox, run };
 }
 
-test("listed: every agent of the workspace by name, each marked set up here or not", async () => {
+test("listed: every agent of the workspace, each marked set up here or not", async () => {
   const { run } = setUp({ listWorkspaces: WORKSPACES, listAgents: [{ ok: true, data: [BOT, WRITER] }] }, [WRITER]);
   assert.deepEqual(await run(), {
     status: "listed",
