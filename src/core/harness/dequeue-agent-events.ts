@@ -4,6 +4,7 @@
 //
 // The order per event is take → show → mark delivered → delete. Showing before marking means a crash can
 // show an event twice (it comes back from taken/), but never mark one delivered that nobody saw.
+import type { Agent } from "../../ports/agent.ts";
 import type { AgentInbox } from "../../ports/agent-inbox.ts";
 import type { DebugLog } from "../../ports/debug-log.ts";
 import type { InbotsApi } from "../../ports/inbots-api.ts";
@@ -21,7 +22,12 @@ export type DequeueAgentEventsRequest = { agentId: string; agentKey: string | un
 // those messages stuck at notified.
 export type NotMarked = { deliveryId: string; reason: "no_agent_key" | "key_rejected" | "not_found" | "failed"; detail?: string };
 
-export type DequeueAgentEventsOutcome = { status: "done"; shown: number; notMarked: NotMarked[] } | { status: "not_set_up" };
+// done carries the agent so the command's warnings can name it. damaged: its agent.json can't be read, so
+// nothing was taken; reason is the inbox's, in plain words.
+export type DequeueAgentEventsOutcome =
+  | { status: "done"; agent: Agent; shown: number; notMarked: NotMarked[] }
+  | { status: "not_set_up" }
+  | { status: "damaged"; reason: string };
 
 /**
  * show writes one line (no newline in it) to the harness and resolves once the write is flushed, or
@@ -35,7 +41,16 @@ export async function dequeueAgentEvents(
   signal: AbortSignal,
 ): Promise<DequeueAgentEventsOutcome> {
   // Only this agent's file: another agent's broken agent.json must not stop this hook.
-  if ((await ports.inbox.readAgent(request.agentId, signal)) === undefined) return { status: "not_set_up" };
+  let agent: Agent | undefined;
+  try {
+    agent = await ports.inbox.readAgent(request.agentId, signal);
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    ports.debug("events.damaged", { agent_id: request.agentId, reason });
+    return { status: "damaged", reason };
+  }
+  if (agent === undefined) return { status: "not_set_up" };
 
   let shown = 0;
   const notMarked: NotMarked[] = [];
@@ -66,16 +81,16 @@ export async function dequeueAgentEvents(
   }
 
   ports.debug("events.dequeued", { agent_id: request.agentId, shown, not_marked: notMarked.length });
-  return { status: "done", shown, notMarked };
+  return { status: "done", agent, shown, notMarked };
 }
 
-// The harness reads JSON lines, so a pretty-printed body would break its parser. Anything that isn't JSON
-// is passed through with its line breaks escaped: it's still shown, and it is never marked.
+// The harness reads JSON lines, so a pretty-printed body would break its parser. A body that isn't JSON is
+// wrapped as {"raw": body}, so every line still parses: it's still shown, and it is never marked.
 function oneLine(body: string): string {
   try {
     return JSON.stringify(JSON.parse(body));
   } catch {
-    return body.replace(/\r?\n/g, "\\n");
+    return JSON.stringify({ raw: body });
   }
 }
 

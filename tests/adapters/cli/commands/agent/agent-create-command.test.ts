@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
-import { createAgentCreateCommand } from "../../../../../src/adapters/driving/cli/commands/agent/create-command.ts";
+import { createAgentCreateCommand } from "../../../../../src/adapters/driving/cli/commands/agent/agent-create-command.ts";
 import { CLI_SIGN_IN_SECRET_NAME, encodeCliSignIn } from "../../../../../src/core/stored-cli-sign-in.ts";
-import type { AgentCreation, ApiFailure, ApiResult } from "../../../../../src/ports/inbots-api.ts";
+import type { AgentCreation, ApiFailure, ApiResult, Workspace } from "../../../../../src/ports/inbots-api.ts";
 import { fakeDebugLog } from "../../../../support/fake-debug-log.ts";
 import { fakeInbotsApi, type ScriptedAnswer } from "../../../../support/fake-inbots-api.ts";
 import { fakeSecretStore } from "../../../../support/fake-secret-store.ts";
@@ -21,11 +21,13 @@ const domain = (status: "invalid" | "workspace_not_found" | "name_taken", messag
 });
 const fail = (type: ApiFailure["type"], reason = `${type} reason`): ApiResult<never> => ({ ok: false, failure: { type, reason } });
 
-type SetUp = { answers?: ScriptedAnswer<AgentCreation>[]; stored?: string | null; signal?: AbortSignal };
+type SetUp = { answers?: ScriptedAnswer<AgentCreation>[]; workspaces?: ScriptedAnswer<Workspace[]>; stored?: string | null; signal?: AbortSignal };
+
+const IN_WORKSPACE: ScriptedAnswer<Workspace[]> = { ok: true, data: [{ id: WORKSPACE, name: "Research", role: "owner" }] };
 
 /** Runs the command once; checks no key or token reached stderr or the debug log, and nothing was stored. */
-async function run(args: string[], { answers = [], stored = encodeCliSignIn({ token: TOKEN, user: { id: "u1", username: "ada", email: "ada@example.com" } }), signal = new AbortController().signal }: SetUp = {}) {
-  const api = fakeInbotsApi({ createAgent: answers });
+async function run(args: string[], { answers = [], workspaces = IN_WORKSPACE, stored = encodeCliSignIn({ token: TOKEN, user: { id: "u1", username: "ada", email: "ada@example.com" } }), signal = new AbortController().signal }: SetUp = {}) {
+  const api = fakeInbotsApi({ listWorkspaces: [workspaces], createAgent: answers });
   const secrets = fakeSecretStore(stored === null ? {} : { [CLI_SIGN_IN_SECRET_NAME]: stored });
   const debug = fakeDebugLog();
   const out: string[] = [];
@@ -49,8 +51,11 @@ test("created: the key alone on stdout, once, and the shown-once note on stderr;
   const { exitCode, stdout, stderr, api } = await run([...ARGS, "--description", "Reads papers"], { answers: [created] });
   assert.equal(exitCode, 0);
   assert.equal(stdout, `${API_KEY}\n`);
-  assert.equal(stderr, `Created research-bot in workspace ${WORKSPACE}.\nCopy this key now. Inbots shows it only once.\n`);
-  assert.deepEqual(api.calls, [
+  assert.equal(
+    stderr,
+    "Created research-bot in Research.\nCopy this key now. Inbots shows it only once.\n\nTo receive its messages on this machine, run:\n  inbots agent setup --agent cmx9f\n",
+  );
+  assert.deepEqual(api.calls.slice(1), [
     { method: "createAgent", argument: JSON.stringify({ workspaceId: WORKSPACE, username: "research-bot", description: "Reads papers" }) },
   ]);
 });
@@ -61,12 +66,15 @@ test("created with --json: one line of the CLI's fixed shape on stdout, the key 
   assert.equal(stderr, "");
   assert.equal(occurrences(stdout, API_KEY), 1);
   assert.equal(stdout.split("\n").length, 2, "one line and its newline");
-  assert.deepEqual(JSON.parse(stdout), { id: "cmx9f", username: "research-bot", description: null, workspaceId: WORKSPACE, apiKey: API_KEY });
+  assert.deepEqual(JSON.parse(stdout), {
+    agent: { id: "cmx9f", username: "research-bot", description: null, workspace: { id: WORKSPACE, name: "Research" } },
+    apiKey: API_KEY,
+  });
 });
 
 test("without --description the request sends none", async () => {
   const { api } = await run(ARGS, { answers: [created] });
-  assert.deepEqual(api.calls[0]?.argument, JSON.stringify({ workspaceId: WORKSPACE, username: "research-bot" }));
+  assert.deepEqual(api.calls[1]?.argument, JSON.stringify({ workspaceId: WORKSPACE, username: "research-bot" }));
 });
 
 // Every failure row of the page's error table: text, --json reason and exit code.
@@ -93,9 +101,16 @@ const FAILURES: { row: string; setUp: SetUp; text: string; reason: string; exitC
     exitCode: 1,
   },
   {
-    row: "wrong workspace id, or one you're not in (404)",
+    row: "a workspace you're not in, found before the create",
+    setUp: { workspaces: { ok: true, data: [] }, answers: [created] },
+    text: "You're not in that workspace.\n\nTo see your workspaces, run:\n  inbots workspace list\n",
+    reason: "workspace_not_found",
+    exitCode: 1,
+  },
+  {
+    row: "a workspace the server says you're not in (404)",
     setUp: { answers: [domain("workspace_not_found", "Workspace not found")] },
-    text: `Workspace not found (${WORKSPACE}).\n\nTo see your workspaces, run:\n  inbots workspace list\n`,
+    text: "You're not in that workspace.\n\nTo see your workspaces, run:\n  inbots workspace list\n",
     reason: "workspace_not_found",
     exitCode: 1,
   },
@@ -137,7 +152,7 @@ const FAILURES: { row: string; setUp: SetUp; text: string; reason: string; exitC
   {
     row: "any other 4xx",
     setUp: { answers: [fail("rejected", "HTTP 403: Forbidden")] },
-    text: `Inbots turned down the request (HTTP 403: Forbidden).\n\nTo try again, run:\n  inbots agent create research-bot --workspace ${WORKSPACE}\n`,
+    text: `Inbots turned down the request (HTTP 403: Forbidden). No agent was created.\n\nTo try again, run:\n  inbots agent create research-bot --workspace ${WORKSPACE}\n`,
     reason: "rejected",
     exitCode: 1,
   },
@@ -171,9 +186,11 @@ for (const { row, setUp, text, reason, exitCode } of FAILURES) {
   });
 }
 
-test("a server message passes into --json as is", async () => {
+test("--json's message is the headline the text shows: our words for name_taken, the server's for invalid", async () => {
   const { stderr } = await run([...ARGS, "--json"], { answers: [domain("name_taken", "Username already taken")] });
-  assert.deepEqual(JSON.parse(stderr), { ok: false, reason: "name_taken", message: "Username already taken" });
+  assert.deepEqual(JSON.parse(stderr), { ok: false, reason: "name_taken", message: "An agent named research-bot already exists there. Pick another name." });
+  const invalid = await run([...ARGS, "--json"], { answers: [domain("invalid", "Name too long")] });
+  assert.deepEqual(JSON.parse(invalid.stderr), { ok: false, reason: "invalid", message: "Name too long" });
 });
 
 test("the retry line single-quotes odd arguments, so a copied $ or backtick stays literal", async () => {

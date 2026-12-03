@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dispatch, runCommand } from "../../../../../src/adapters/driving/cli/command-dispatch.ts";
-import { createAuthLoginCommand } from "../../../../../src/adapters/driving/cli/commands/auth/login-command.ts";
+import { createAuthLoginCommand } from "../../../../../src/adapters/driving/cli/commands/auth/auth-login-command.ts";
 import { loginOutcomeText } from "../../../../../src/adapters/driving/cli/commands/auth/auth-command-messages.ts";
 import type { LoginOutcome } from "../../../../../src/core/auth/login.ts";
 import type { ApiFailure } from "../../../../../src/ports/inbots-api.ts";
-import { createAuthLogoutCommand } from "../../../../../src/adapters/driving/cli/commands/auth/logout-command.ts";
+import { createAuthLogoutCommand } from "../../../../../src/adapters/driving/cli/commands/auth/auth-logout-command.ts";
 import { NO_DEBUG } from "../../../../../src/adapters/driven/stderr-debug-log.ts";
 import { fakeDebugLog } from "../../../../support/fake-debug-log.ts";
 import { fakeInbotsApi, type InbotsApiScript } from "../../../../support/fake-inbots-api.ts";

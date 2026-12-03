@@ -13,7 +13,7 @@ import type { SecretStore } from "../../ports/secret-store.ts";
 import { hookUrl } from "../listener-address.ts";
 import { signingSecretName } from "../signing-secret-name.ts";
 import { readCliSignIn } from "../stored-cli-sign-in.ts";
-import { findAgent, findWorkspace } from "./find-agent.ts";
+import { findAgent } from "./find-agent.ts";
 
 export type SetUpAgentPorts = {
   api: Pick<InbotsApi, "listWorkspaces" | "listAgents" | "setWebhook" | "rotateAgentKey">;
@@ -24,24 +24,38 @@ export type SetUpAgentPorts = {
   debug: DebugLog;
 };
 
-export type SetUpAgentRequest = { workspaceId: string; agentId: string; newKey: boolean };
+export type SetUpAgentRequest = { agentId: string; newKey: boolean };
 
+// step names where it broke, so the message can say what was and wasn't changed. agent is there once the
+// find has found it, so the message can name it.
 export type SetUpAgentOutcome =
   | { status: "set_up"; agent: Agent; webhook: "on" | "listener_not_running"; apiKey?: string }
   | { status: "not_signed_in" }
   | { status: "sign_in_unreadable"; reason: string }
-  | { status: "workspace_not_found" }
-  | { status: "not_found" }
+  // find: in none of the user's workspaces. webhook, new_key: deleted on the server since the find.
+  | { status: "not_found"; step: "find" }
+  | { status: "not_found"; step: "webhook" | "new_key"; agent: Agent }
   | { status: "archived"; agent: Agent } // archived on the dashboard; restore it there first
-  | { status: "refused"; message: string } // a 400 from the server: an agent archived since the list, or a bad URL
-  // The inbox or the signing secret couldn't be written. A rerun is safe; with the secret unsaved, the
-  // listener answers 500 (secret_missing) to this agent's events, so Inbots retries them and the dashboard
-  // shows them failing at its URL until setup runs again.
-  | { status: "not_saved"; reason: string }
+  | { status: "refused"; step: "webhook" | "new_key"; agent: Agent; message: string } // a 400: archived since the find, or a bad URL
+  // The inbox or the signing secret couldn't be written; reason is plain words, never a path. A rerun is safe;
+  // with the secret unsaved, the listener answers 500 (secret_missing) to this agent's events, so Inbots
+  // retries them and the dashboard shows them failing at its URL until setup runs again.
+  | { status: "not_saved"; step: "inbox" | "secret"; agent: Agent; reason: string }
   // Only with newKey: the request may have reached the server, so the old key may be dead and the new one lost.
   | { status: "key_outcome_unknown"; agent: Agent }
-  // step names the server call that broke, so the message can say which one.
-  | { status: "failed"; step: "find" | "webhook" | "new_key"; failure: ApiFailure };
+  | { status: "failed"; step: "find"; failure: ApiFailure }
+  | { status: "failed"; step: "webhook" | "new_key"; agent: Agent; failure: ApiFailure };
+
+// Node's fs messages carry the file's path ("EACCES: permission denied, open '/Users/…'"), which a user
+// shouldn't read. The code says enough; the full message goes to debug.
+const WRITE_ERROR_WORDS: Record<string, string> = {
+  EACCES: "permission denied",
+  EPERM: "permission denied",
+  ENOSPC: "the disk is full",
+  EROFS: "the disk is read-only",
+};
+// The same words listen uses for an error it can't name.
+const UNEXPECTED_ERROR = "an unexpected error (INBOTS_DEBUG=1 shows it)";
 
 export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequest, signal: AbortSignal): Promise<SetUpAgentOutcome> {
   const stored = await readCliSignIn(ports.secrets, signal);
@@ -49,15 +63,17 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   if (stored.status === "unreadable") return { status: "sign_in_unreadable", reason: stored.reason };
   const { token } = stored.signIn;
 
-  const workspace = await findWorkspace(ports.api, token, request.workspaceId, signal);
-  if (workspace.status === "failed") return { status: "failed", step: "find", failure: workspace.failure };
-  if (workspace.status !== "found") return workspace;
-  const found = await findAgent(ports.api, token, workspace.workspace, request.agentId, signal);
+  const found = await findAgent(ports.api, token, request.agentId, signal);
   if (found.status === "failed") return { status: "failed", step: "find", failure: found.failure };
-  if (found.status !== "found") return found;
+  if (found.status === "not_found") {
+    ports.debug("agent.not_found", { agent_id: request.agentId });
+    return { status: "not_found", step: "find" };
+  }
+  if (found.status === "archived") return found;
   const { agent } = found;
+  ports.debug("agent.found", { agent_id: agent.id, workspace_id: agent.workspace.id });
 
-  const inboxSaved = await saved(() => ports.inbox.saveAgent(agent, signal));
+  const inboxSaved = await saved(ports, agent, "inbox", () => ports.inbox.saveAgent(agent, signal));
   if (inboxSaved !== undefined) return inboxSaved;
 
   // saveAgent before readState: a listener that claims the lock after this read loads its agents after the
@@ -66,10 +82,11 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   const listener = await ports.lock.readState();
   if (listener.status === "running") {
     const set = await ports.api.setWebhook(token, agent.workspace, agent.id, hookUrl(listener.listener.url, agent.id), signal);
-    if (!set.ok) return { status: "failed", step: "webhook", failure: set.failure };
-    if (set.data.status !== "set") return set.data;
+    if (!set.ok) return { status: "failed", step: "webhook", agent, failure: set.failure };
+    if (set.data.status === "not_found") return { status: "not_found", step: "webhook", agent };
+    if (set.data.status === "refused") return { status: "refused", step: "webhook", agent, message: set.data.message };
     const { secret } = set.data;
-    const secretSaved = await saved(() => ports.signingSecrets.write(signingSecretName(agent.id), secret, signal));
+    const secretSaved = await saved(ports, agent, "secret", () => ports.signingSecrets.write(signingSecretName(agent.id), secret, signal));
     if (secretSaved !== undefined) return secretSaved;
     webhook = "on";
   }
@@ -81,19 +98,34 @@ export async function setUpAgent(ports: SetUpAgentPorts, request: SetUpAgentRequ
   if (!issued.ok) {
     return issued.failure.type === "outcome_unknown"
       ? { status: "key_outcome_unknown", agent }
-      : { status: "failed", step: "new_key", failure: issued.failure };
+      : { status: "failed", step: "new_key", agent, failure: issued.failure };
   }
-  if (issued.data.status !== "issued") return issued.data;
+  if (issued.data.status === "not_found") return { status: "not_found", step: "new_key", agent };
+  if (issued.data.status === "refused") return { status: "refused", step: "new_key", agent, message: issued.data.message };
   return { status: "set_up", agent, webhook, apiKey: issued.data.apiKey };
 }
 
-/** A local write that failed is not_saved with its reason; Ctrl-C still rejects with AbortError. */
-async function saved(write: () => Promise<unknown>): Promise<{ status: "not_saved"; reason: string } | undefined> {
+/** A local write that failed is not_saved with a plain reason; Ctrl-C still rejects with AbortError. */
+async function saved(
+  ports: Pick<SetUpAgentPorts, "debug">,
+  agent: Agent,
+  step: "inbox" | "secret",
+  write: () => Promise<unknown>,
+): Promise<Extract<SetUpAgentOutcome, { status: "not_saved" }> | undefined> {
   try {
     await write();
     return undefined;
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") throw error;
-    return { status: "not_saved", reason: error instanceof Error ? error.message : String(error) };
+    const message = error instanceof Error ? error.message : String(error);
+    // An adapter that wraps the fs error keeps it as the cause, so a full disk still says so.
+    const code = codeOf(error) ?? (error instanceof Error ? codeOf(error.cause) : undefined);
+    ports.debug("agent.not_saved", { agent_id: agent.id, step, code: code ?? "none", message });
+    // Never the message: an adapter's own messages name the file too.
+    return { status: "not_saved", step, agent, reason: code === undefined ? UNEXPECTED_ERROR : (WRITE_ERROR_WORDS[code] ?? code) };
   }
+}
+
+function codeOf(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
 }
