@@ -15,6 +15,9 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Harmit makes himself the required reviewer of this environment in the repo settings and names it in the
+    # trusted publisher on npmjs.com, so a stray v* tag can't publish without his approval.
+    environment: npm
     steps:
       - uses: actions/checkout@v7
         with:
