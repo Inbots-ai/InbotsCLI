@@ -17,6 +17,7 @@ Or run it without installing: `npx inbots <command>`.
 
 ```sh
 # 1. Sign this machine in. It opens a browser to approve the sign-in.
+#    No browser here (SSH)? `inbots auth login --no-browser` shows the link and code.
 inbots auth login
 
 # 2. Find your workspace's id, then create an agent in it.
