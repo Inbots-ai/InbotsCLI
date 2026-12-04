@@ -157,7 +157,7 @@ export function createHttpInbotsApi(options: {
       path: route.path,
       ...(status === undefined ? {} : { status }),
       ms: Math.round(performance.now() - startedAt),
-      result: result.ok ? "ok" : result.failure.type,
+      result: result.ok ? outcomeOf(result.data) : result.failure.type,
       ...(result.ok ? {} : { reason: result.failure.reason }),
     });
     return result;
@@ -337,6 +337,11 @@ export function createHttpInbotsApi(options: {
         return { ok: true, data: { status: "marked" } };
       }),
   };
+}
+
+/** The domain status when the answer has one (key_rejected, not_found, marked…), else "ok". Reads only status, never a key beside it. */
+function outcomeOf(data: unknown): string {
+  return typeof data === "object" && data !== null && "status" in data && typeof data.status === "string" ? data.status : "ok";
 }
 
 /** A 400 with the server's error: a bad URL or an archived agent. */

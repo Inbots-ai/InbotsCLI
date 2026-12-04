@@ -7,6 +7,10 @@ import { SecretStoreUnavailableError } from "./secret-store-picker.ts";
 const KEYCHAIN_SERVICE = "inbots";
 const KEYCHAIN_TIMEOUT_MS = 60_000;
 const TIMED_OUT = Symbol("keychain timed out");
+// ponytail: matched on the message; the library reports errSecNoDefaultKeychain only as GenericFailure. If its
+// wording changes, the unlock line comes back.
+const NO_DEFAULT_KEYCHAIN = /default keychain could not be found/i;
+const NO_DEFAULT_KEYCHAIN_FIX = "macOS found no default keychain; if HOME points at another folder, run with your own HOME";
 
 // Only the part of @napi-rs/keyring this file uses, so tests can pass a fake.
 export type KeyringModule = {
@@ -112,7 +116,10 @@ export function createKeychainSecretStore(options: {
 
   function keychainFailureReason(error: unknown): string {
     const code = errorCode(error);
-    const fix = platform === "darwin" ? "unlock it with security unlock-keychain" : "unlock or allow the keychain";
+    const fix =
+      platform !== "darwin" ? "unlock or allow the keychain"
+      : NO_DEFAULT_KEYCHAIN.test(messageOf(error)) ? NO_DEFAULT_KEYCHAIN_FIX
+      : "unlock it with security unlock-keychain";
     return `the system keychain refused${code === undefined ? "" : ` with ${code}`}: ${messageOf(error)}; ${fix}`;
   }
 }
