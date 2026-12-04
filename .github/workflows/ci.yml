@@ -58,3 +58,42 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node tests/smoke/real-keychain-smoke.ts
+
+  # What a user gets from npm: the tarball holds only the package files, and a global install of it runs and
+  # finds the keyring's platform binary on its own, away from the repo's node_modules.
+  pack-install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: The tarball holds only package.json, README.md, LICENSE and dist/inbots.js
+        # --ignore-scripts: a prepack build would print into the JSON.
+        run: |
+          npm pack --dry-run --json --ignore-scripts > pack.json
+          node -e '
+            const files = JSON.parse(require("fs").readFileSync("pack.json", "utf8"))[0].files.map((f) => f.path);
+            const allowed = ["package.json", "README.md", "LICENSE", "dist/inbots.js"];
+            const extra = files.filter((f) => !allowed.includes(f));
+            if (extra.length || !files.includes("dist/inbots.js")) { console.error("tarball files:", files); process.exit(1); }'
+      - run: npm pack --ignore-scripts
+      - run: npm install --global ./inbots-*.tgz --prefix "$RUNNER_TEMP/p"
+      - name: The installed command runs, and the keyring's platform binary loads from the install
+        run: |
+          P="$RUNNER_TEMP/p"
+          if [ "$RUNNER_OS" = Windows ]; then BIN="$P/inbots.cmd"; PKG="$P/node_modules/inbots"; else BIN="$P/bin/inbots"; PKG="$P/lib/node_modules/inbots"; fi
+          test "$("$BIN" --version)" = "$(node -p 'require("./package.json").version')"
+          "$BIN" --help > /dev/null
+          # --version and --help never load the keyring (it's imported on first use), so load it directly.
+          test "$(cd "$PKG" && node -e 'import("@napi-rs/keyring").then((m) => console.log(typeof m.AsyncEntry))')" = function
