@@ -27,7 +27,6 @@
     "node": ">=24"
   },
   "scripts": {
-    "//build": "--target=node22 on purpose: engines says >=24, but the bundle must still parse on Node 22 so bin.ts can print the 'needs Node 24' message (CI checks it).",
     "build": "esbuild src/bin.ts --bundle --platform=node --target=node22 --format=esm --external:@napi-rs/keyring --outfile=dist/inbots.js",
     "typecheck": "tsc -p .",
     "test": "node --test \"tests/**/*.test.ts\"",

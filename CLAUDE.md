@@ -186,5 +186,7 @@ a step's PRs are merged and green on `test`. Nothing goes to `main` until Harmit
 
 - No `git stash`, `reset --hard`, `checkout .`, `clean`, or force-push over an open PR.
 - Node: users 24+, develop on 26 (`nvm install 26`), which runs `.ts` files directly.
+- The build keeps `--target=node22` on purpose while `engines` says >=24: the bundle must still parse on an
+  older Node so `bin.ts` can print the "needs Node 24" message and exit 1 (CI checks this on Node 22).
 - Node never reads tsconfig, so `npm run typecheck` is the only type check.
 - Before pushing: `npm ci && npm run typecheck && npm test && npm run build`.
