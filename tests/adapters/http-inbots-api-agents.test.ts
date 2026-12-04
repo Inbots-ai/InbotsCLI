@@ -181,6 +181,23 @@ test("markDelivered: 2xx is marked (a repeat too), 404 not_found, 401 key_reject
   });
 });
 
+test("http.response: a mapped answer logs its domain status as result: marked on 200, not_found on 404, key_rejected on 401", async () => {
+  const replies = [ok({ message: "Marked delivered" }), errorReply(404, "Delivery not found"), errorReply(401, "Unauthorized")];
+  const server = await startFakeInbots({ "POST /api/deliveries/d1/delivered": () => replies.shift() ?? "hang" });
+  const debug = fakeDebugLog();
+  try {
+    const api = createHttpInbotsApi({ baseUrl: server.baseUrl, userAgent: "inbots-cli/test", debug: debug.log });
+    for (let i = 0; i < 3; i++) await api.markDelivered(AGENT_KEY, "d1", signal());
+    assert.deepEqual(
+      debug.events.map((e) => [e.fields.status, e.fields.result]),
+      [[200, "marked"], [404, "not_found"], [401, "key_rejected"]],
+    );
+    debug.assertNoSecrets([AGENT_KEY]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("an agent key echoed back in an error is redacted", async () => {
   await withApi({ "POST /api/deliveries/d1/delivered": () => errorReply(403, `key ${AGENT_KEY} forbidden`) }, async (api) => {
     assert.deepEqual(await api.markDelivered(AGENT_KEY, "d1", signal()), { ok: false, failure: { type: "rejected", reason: "HTTP 403: key <redacted> forbidden" } });

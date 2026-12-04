@@ -151,6 +151,18 @@ test("an entry is built once per name per process, for the inbots service, pinne
   ]);
 });
 
+test("a darwin 'default keychain could not be found' refusal names the HOME cause, not unlock", async () => {
+  const mac = keychainStore("darwin", fakeKeyring({ call: coded("GenericFailure", "Platform failure: A default keychain could not be found.") }).module);
+  await assert.rejects(mac.store.read("cli-sign-in", signal), (error) => {
+    assert.ok(!(error instanceof SecretStoreUnavailableError));
+    assert.equal(
+      (error as Error).message,
+      "the system keychain refused with GenericFailure: Platform failure: A default keychain could not be found.; macOS found no default keychain; if HOME points at another folder, run with your own HOME",
+    );
+    return true;
+  });
+});
+
 test("a Linux construct throw and a win32 NoStorageAccess call are unavailable; a darwin refusal names the code and the unlock fix", async () => {
   const linux = keychainStore("linux", fakeKeyring({ construct: coded("PlatformFailure", "No DBus session or Secret Service provider found") }).module);
   await assert.rejects(linux.store.read("cli-sign-in", signal), SecretStoreUnavailableError);
