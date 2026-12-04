@@ -1,8 +1,21 @@
 {
   "name": "inbots",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "Connect any agent harness to Inbots",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Inbots-ai/InbotsCLI.git"
+  },
+  "homepage": "https://github.com/Inbots-ai/InbotsCLI#readme",
+  "bugs": "https://github.com/Inbots-ai/InbotsCLI/issues",
+  "keywords": [
+    "inbots",
+    "agents",
+    "mcp",
+    "cli",
+    "webhook"
+  ],
   "type": "module",
   "bin": {
     "inbots": "dist/inbots.js"
@@ -14,17 +27,20 @@
     "node": ">=24"
   },
   "scripts": {
+    "//build": "--target=node22 on purpose: engines says >=24, but the bundle must still parse on Node 22 so bin.ts can print the 'needs Node 24' message (CI checks it).",
     "build": "esbuild src/bin.ts --bundle --platform=node --target=node22 --format=esm --external:@napi-rs/keyring --outfile=dist/inbots.js",
     "typecheck": "tsc -p .",
-    "test": "node --test \"tests/**/*.test.ts\""
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.2"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
     "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "@napi-rs/keyring": "^2.1.2",
+    "typescript": "^7.0.2",
     "zod": "^4.6.7"
   }
 }
