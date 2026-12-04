@@ -1,0 +1,91 @@
+// inbots agent create: creates one agent and prints its key once, alone on stdout, so
+// `key=$(inbots agent create …)` captures it. Everything else goes to stderr. Nothing is stored.
+import { parseArgs } from "node:util";
+import { createAgent, type CreateAgentOutcome } from "../../../../../core/agent/create-agent.ts";
+import type { ReadOnlyCorePorts } from "../../../../../core/core-ports.ts";
+import type { Command, Io } from "../../command-dispatch.ts";
+import { setUpCommand, typedCommand, writeCommandFailure, writeFailure } from "../../failure-output.ts";
+
+const USAGE = "Usage: inbots agent create --name <name> --workspace <id> [options]";
+
+export function createAgentCreateCommand(deps: { ports: () => ReadOnlyCorePorts }): Command {
+  return {
+    summary: "Create an agent in a workspace and print its key once",
+    usage: USAGE,
+    options: [
+      { flags: "--name <name>", description: "The agent's name, unique in its workspace" },
+      { flags: "--workspace <id>", description: "The workspace to create it in (see inbots workspace list)" },
+      { flags: "--description <text>", description: "What the agent is for, up to 280 characters" },
+      { flags: "--json", description: "Print the agent and its key as JSON" },
+    ],
+    example: 'inbots agent create --name research-bot --workspace cmx2a7k3q0001jd6j8f2w9xyz --description "Reads papers"',
+    async run(args, io, signal) {
+      // A positional is a parseArgs error, so it exits 2 with the usage line.
+      const { values } = parseArgs({
+        args,
+        options: { name: { type: "string" }, workspace: { type: "string" }, description: { type: "string" }, json: { type: "boolean" } },
+        allowPositionals: false,
+        strict: true,
+      });
+      const { name } = values;
+      const usageError =
+        name === undefined ? "Missing --name <name>."
+        : values.workspace === undefined ? "Missing --workspace <id>. Run 'inbots workspace list' to see your workspace ids."
+        : undefined;
+      if (usageError !== undefined || name === undefined || values.workspace === undefined) {
+        io.writeErr(`${usageError}\n\n${USAGE}\n`);
+        return 2;
+      }
+
+      const request = { workspaceId: values.workspace, username: name, ...(values.description === undefined ? {} : { description: values.description }) };
+      const outcome = await createAgent(deps.ports(), request, signal);
+      return report(outcome, { name, json: values.json === true, retry: typedCommand("inbots agent create", args) }, io);
+    },
+  };
+}
+
+type ReportContext = { name: string; json: boolean; retry: string };
+
+function report(outcome: CreateAgentOutcome, context: ReportContext, io: Io): number {
+  const { name, json } = context;
+  switch (outcome.status) {
+    case "created": {
+      const { id, username, description, apiKey } = outcome.agent;
+      if (json) {
+        // The same agent shape as agent setup --json, so one parser reads both.
+        io.writeOut(`${JSON.stringify({ agent: { id, username, description, workspace: outcome.workspace }, apiKey })}\n`);
+      } else {
+        io.writeErr(
+          `Created ${username} in ${outcome.workspace.name}.\nCopy this key now. Inbots shows it only once.\n\n` +
+            `To receive its messages on this machine, run:\n  ${setUpCommand(id)}\n`,
+        );
+        io.writeOut(`${apiKey}\n`);
+      }
+      return 0;
+    }
+    case "invalid":
+      return writeCommandFailure(io, json, { reason: "invalid", headline: outcome.message });
+    case "workspace_not_found":
+      return writeCommandFailure(io, json, {
+        reason: "workspace_not_found",
+        headline: "You're not in that workspace.",
+        recovery: { label: "To see your workspaces, run:", command: "inbots workspace list" },
+      });
+    case "name_taken":
+      return writeCommandFailure(io, json, { reason: "name_taken", headline: `An agent named ${name} already exists there. Pick another name.` });
+    case "failed": {
+      const { failure } = outcome;
+      if (failure.type !== "outcome_unknown") return writeFailure(io, { status: "failed", failure: { ...failure, type: failure.type } }, sharedOptions(context));
+      const headline = `Inbots may have created ${name}, but its key didn't arrive. Check the dashboard: if it's there, archive it and use another name.`;
+      writeCommandFailure(io, json, { reason: "outcome_unknown", headline });
+      return failure.reason === "cancelled" ? 130 : 1;
+    }
+    case "not_signed_in":
+    case "sign_in_unreadable":
+      return writeFailure(io, outcome, sharedOptions(context));
+  }
+}
+
+function sharedOptions({ json, retry }: ReportContext) {
+  return { json, retryCommand: retry, changeNote: "No agent was created." };
+}
