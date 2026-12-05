@@ -1,5 +1,5 @@
 {
-  "name": "inbots",
+  "name": "@inbots/cli",
   "version": "0.1.0",
   "description": "Connect any agent harness to Inbots",
   "license": "MIT",
@@ -23,6 +23,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=24"
   },

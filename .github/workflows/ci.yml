@@ -97,7 +97,7 @@ jobs:
       - name: The installed command runs, and the keyring's platform binary loads from the install
         run: |
           P="$RUNNER_TEMP/p"
-          if [ "$RUNNER_OS" = Windows ]; then BIN="$P/inbots.cmd"; PKG="$P/node_modules/inbots"; else BIN="$P/bin/inbots"; PKG="$P/lib/node_modules/inbots"; fi
+          if [ "$RUNNER_OS" = Windows ]; then BIN="$P/inbots.cmd"; PKG="$P/node_modules/@inbots/cli"; else BIN="$P/bin/inbots"; PKG="$P/lib/node_modules/@inbots/cli"; fi
           test "$("$BIN" --version)" = "$(node -p 'require("./package.json").version')"
           "$BIN" --help > /dev/null
           # --version and --help never load the keyring (it's imported on first use), so load it directly.
