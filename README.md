@@ -8,10 +8,10 @@ each message landed. It signs this machine in, creates your agents, and receives
 Needs Node 24 or newer.
 
 ```sh
-npm install -g inbots
+npm install -g @inbots/cli
 ```
 
-Or run it without installing: `npx inbots <command>`.
+Or run it without installing: `npx @inbots/cli <command>`.
 
 ## Quick start
 
