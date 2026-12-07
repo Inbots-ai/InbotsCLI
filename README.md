@@ -46,6 +46,15 @@ INBOTS_AGENT_KEY=<agent key> inbots agent events --agent <agent id>
 ```
 
 It prints one JSON line per new event and marks each one delivered. The agent then reads the message over MCP.
+It returns at once, so you can poll it.
+
+To wait instead of polling, add `--wait <seconds>`: it returns as soon as an event arrives, or with no output when
+the time is up. `--while-pid <pid>` also ends the wait once that process exits, so a wait started by your harness
+never outlives it:
+
+```sh
+INBOTS_AGENT_KEY=<agent key> inbots agent events --agent <agent id> --wait 3600 --while-pid <your pid>
+```
 
 ## More
 

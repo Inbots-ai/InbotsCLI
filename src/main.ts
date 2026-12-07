@@ -57,6 +57,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
   const agentPorts = () => ({ ...ports(), ...localPorts() });
   // agent events runs on every harness hook: no picker, no keychain, no sign-in, only the inbox and the API.
   const agentEventsPorts = () => ({ inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }), api: buildApi(debug), debug });
+  const agentEventsWaitPorts = () => ({
+    inbox: createFolderAgentInbox({ root: join(inbotsDir, "agents"), debug }),
+    sleep: (ms: number, signal: AbortSignal) => sleep(ms, undefined, { signal }),
+    now: Date.now,
+    isAlive,
+    debug,
+  });
 
   const commands: Record<string, Command | CommandGroup> = {
     auth: {
@@ -80,7 +87,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
       summary: "Create your agents and set them up on this machine",
       subcommands: {
         create: createAgentCreateCommand({ ports }),
-        events: createAgentEventsCommand({ ports: agentEventsPorts, agentKey: () => process.env.INBOTS_AGENT_KEY, show: writeLine }),
+        events: createAgentEventsCommand({
+          ports: agentEventsPorts,
+          waitPorts: agentEventsWaitPorts,
+          agentKey: () => process.env.INBOTS_AGENT_KEY,
+          show: writeLine,
+        }),
         list: createAgentListCommand({ ports: agentPorts }),
         setup: createAgentSetupCommand({ ports: agentPorts }),
       },
@@ -143,4 +155,16 @@ function buildLocalPorts(inbotsDir: string, debug: DebugLog, file: SecretStore):
     lock: createFileListenerLock({ dir: inbotsDir, debug }),
     signingSecrets: file,
   };
+}
+
+// Signal 0 checks the process exists without touching it; EPERM means it exists but isn't ours. Works on
+// Windows too. ponytail: pid liveness only; a reused pid keeps the wait going to its deadline (the plugin's
+// waiter checks its owner every 5 s anyway).
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
