@@ -1,29 +1,56 @@
 // inbots agent events: what the harness's hook runs. Prints this agent's unread events, one JSON line each,
 // on stdout, and marks message events delivered with the agent's own key. Never signs in: its ports carry no
 // secret store, so it can't load the keychain or read the CLI sign-in (F-2).
+//
+// Without --wait it returns at once, as it always has, so a harness can poll it. --wait first blocks until
+// there is an event (or the deadline, or --while-pid's process is gone), then does exactly the same.
 import { parseArgs } from "node:util";
 import { dequeueAgentEvents, type DequeueAgentEventsPorts, type NotMarked } from "../../../../../core/harness/dequeue-agent-events.ts";
+import { waitForAgentEvents, type WaitForAgentEventsPorts } from "../../../../../core/harness/wait-for-agent-events.ts";
 import type { Command, Io } from "../../command-dispatch.ts";
 import { setUpCommand, writeCommandFailure } from "../../failure-output.ts";
 
-const USAGE = "Usage: inbots agent events --agent <id>";
+const USAGE = "Usage: inbots agent events --agent <id> [--wait <seconds> [--while-pid <pid>]]";
 
 export function createAgentEventsCommand(deps: {
   ports: () => DequeueAgentEventsPorts;
+  waitPorts: () => WaitForAgentEventsPorts; // built only with --wait, so the plain command builds nothing new
   agentKey: () => string | undefined; // main: INBOTS_AGENT_KEY
   show: (line: string) => Promise<void>; // one line to stdout; resolves once written, rejects if the write fails
 }): Command {
   return {
     summary: "Print an agent's new events for its harness and mark them delivered",
     usage: USAGE,
-    options: [{ flags: "--agent <id>", description: "The agent whose events to print (see inbots agent list)" }],
+    options: [
+      { flags: "--agent <id>", description: "The agent whose events to print (see inbots agent list)" },
+      { flags: "--wait <seconds>", description: "Wait up to this long for an event first; prints nothing if none comes" },
+      { flags: "--while-pid <pid>", description: "With --wait: stop waiting once this process is gone" },
+    ],
     example: "INBOTS_AGENT_KEY=… inbots agent events --agent cmx9f2k7q0003jd6j1a2b3c4d",
     async run(args, io, signal) {
-      const { values } = parseArgs({ args, options: { agent: { type: "string" } }, allowPositionals: false, strict: true });
+      const { values } = parseArgs({
+        args,
+        options: { agent: { type: "string" }, wait: { type: "string" }, "while-pid": { type: "string" } },
+        allowPositionals: false,
+        strict: true,
+      });
       const agentId = values.agent;
-      if (agentId === undefined) {
-        io.writeErr(`Missing --agent <id>.\n\n${USAGE}\n`);
+      const seconds = positiveInteger(values.wait);
+      const whilePid = positiveInteger(values["while-pid"]);
+      const usageError =
+        agentId === undefined ? "Missing --agent <id>."
+        : Number.isNaN(seconds) ? "--wait must be a whole number of seconds, 1 or more."
+        : Number.isNaN(whilePid) ? "--while-pid must be a process id, 1 or more."
+        : whilePid !== undefined && seconds === undefined ? "--while-pid only works with --wait."
+        : undefined;
+      if (usageError !== undefined || agentId === undefined) {
+        io.writeErr(`${usageError}\n\n${USAGE}\n`);
         return 2;
+      }
+
+      if (seconds !== undefined) {
+        const waited = await waitForAgentEvents(deps.waitPorts(), { agentId, seconds, whilePid }, signal);
+        if (waited.status !== "ready") return 0;
       }
 
       const ports = deps.ports();
@@ -92,6 +119,12 @@ function writeWarnings(io: Io, name: string, agentId: string, notMarked: NotMark
     blocks.push(`Couldn't mark ${byCount(failed.length, "1 message", `${failed.length} messages`)} for ${name} delivered (${reason}). The dashboard shows ${byCount(failed.length, "it", "them")} as notified.\n`);
   }
   if (blocks.length > 0) io.writeErr(blocks.join("\n"));
+}
+
+// undefined: not given. NaN: given but not a whole number ≥ 1 (so "1.5", "-1", "0x10" and "" are refused).
+function positiveInteger(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  return /^\d+$/.test(value) && Number(value) >= 1 && Number.isSafeInteger(Number(value)) ? Number(value) : Number.NaN;
 }
 
 function byCount(count: number, one: string, many: string): string {
