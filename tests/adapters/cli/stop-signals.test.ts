@@ -20,8 +20,9 @@ function started() {
   const controller = new AbortController();
   const written: string[] = [];
   const debug = fakeDebugLog();
-  const signals = stopOnSignals(proc, controller, (text) => written.push(text), debug.log);
-  return { proc, exits, controller, written, signals, debug };
+  const clock = { ms: 0 };
+  const signals = stopOnSignals(proc, controller, (text) => written.push(text), debug.log, () => clock.ms);
+  return { proc, exits, controller, written, signals, debug, clock };
 }
 
 function epipe(code: string): NodeJS.ErrnoException {
@@ -42,15 +43,44 @@ test("a second Ctrl-C prints the quit warning and exits 130; with none set it ex
   const warned = started();
   warned.signals.warnOnQuit("Quitting now; webhooks stay on.\n");
   warned.proc.emit("SIGINT");
+  warned.clock.ms = 600;
   warned.proc.emit("SIGINT");
   assert.deepEqual(warned.written, ["Quitting now; webhooks stay on.\n"]);
   assert.deepEqual(warned.exits, [130]);
 
   const silent = started();
   silent.proc.emit("SIGINT");
+  silent.clock.ms = 600;
   silent.proc.emit("SIGINT");
   assert.deepEqual(silent.written, []);
   assert.deepEqual(silent.exits, [130]);
+});
+
+test("a SIGINT under 500 ms after the first is npx forwarding the same Ctrl-C: ignored, so the clean-up runs", () => {
+  const { proc, exits, controller, written, signals, debug, clock } = started();
+  signals.warnOnQuit("Quitting now; webhooks stay on.\n");
+  proc.emit("SIGINT");
+  clock.ms = 5;
+  proc.emit("SIGINT");
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(exits, []);
+  assert.deepEqual(written, []);
+  assert.deepEqual(debug.events.at(-1), { event: "signals.repeat_ignored", fields: { signal: "SIGINT" } });
+
+  clock.ms = 600; // a real second Ctrl-C after the window still quits at once
+  proc.emit("SIGINT");
+  assert.deepEqual(exits, [130]);
+});
+
+test("a Ctrl-C right after a SIGTERM is inside the window too; a later one quits", () => {
+  const { proc, exits, clock } = started();
+  proc.emit("SIGTERM");
+  clock.ms = 100;
+  proc.emit("SIGINT");
+  assert.deepEqual(exits, []);
+  clock.ms = 500;
+  proc.emit("SIGINT");
+  assert.deepEqual(exits, [130]);
 });
 
 test("a second SIGTERM or SIGHUP doesn't exit", () => {
